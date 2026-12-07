@@ -5,6 +5,9 @@ or skipped, the phone gets a notification. Tapping it (or Start in the app) buil
 pick a few random songs from the library, read YouTube's auto-generated "Mix" of related songs
 for each, and download ones you don't have yet. They stay in the Fresh tab until kept; the ones
 you don't keep are cleared when the next mix arrives.
+
+Songs you already have are skipped even when they're a different upload of it (lyric video, MV,
+audio upload...): see songmatch.py. Remixes and other versions still count as new.
 """
 
 from __future__ import annotations
@@ -22,10 +25,11 @@ from yt_dlp import YoutubeDL
 from downloader import Downloader, _YtdlpLog, friendly_error
 from library import Library
 from push import Push
+from songmatch import SongIndex
 
 NOTIFY_AT = os.environ.get("BERRY_FRESH_TIME", "17:30")  # 24-hour, the PC's local time
-MIX_SIZE = int(os.environ.get("BERRY_FRESH_SIZE", "20"))
-SEEDS = 4                        # library songs to branch out from each time
+MIX_SIZE = int(os.environ.get("BERRY_FRESH_SIZE", "30"))
+SEEDS = 6                        # library songs to branch out from each time
 SONG_SECONDS = (60, 10 * 60)     # skip clips and hour-long uploads
 HISTORY_KEPT = 3000              # never suggest the same song twice (within this many)
 
@@ -111,7 +115,7 @@ class Fresh:
 
     def _related(self, video_id: str) -> list[dict]:
         """YouTube's auto-generated Mix for a song, without downloading anything."""
-        opts = {"extract_flat": "in_playlist", "playlistend": 30, "quiet": True, "noprogress": True,
+        opts = {"extract_flat": "in_playlist", "playlistend": 50, "quiet": True, "noprogress": True,
                 "logger": _YtdlpLog()}
         if self.cookies and self.cookies.exists():
             opts["cookiefile"] = str(self.cookies)
@@ -123,7 +127,11 @@ class Fresh:
         task = self.downloader.add_task("fresh", "Today's Fresh mix")
         try:
             seeds = self._seeds()
-            have = {t.get("source_id") for t in self.library.list()}
+            tracks = self.library.list()
+            have = {t.get("source_id") for t in tracks}
+            songs = SongIndex()  # what you have, by song, to catch other uploads of it
+            for t in tracks:
+                songs.add(t.get("title") or "", t.get("artist") or "")
             seen = set(self._state["history"]) | {s for s in seeds}
             pools = []
             for seed in random.sample(seeds, min(SEEDS, len(seeds))):
@@ -147,8 +155,15 @@ class Fresh:
             picks = []
             while len(picks) < MIX_SIZE and any(pools):
                 for pool in pools:
-                    if pool and len(picks) < MIX_SIZE:
-                        picks.append(pool.pop())
+                    if not pool or len(picks) >= MIX_SIZE:
+                        continue
+                    e = pool.pop()
+                    title, channel = e.get("title") or "", e.get("channel") or e.get("uploader") or ""
+                    if songs.match(title, channel):
+                        print(f"[fresh] skipped {title!r}: you already have it, or it's already in this mix", flush=True)
+                        continue
+                    picks.append(e)
+                    songs.add(title, channel)  # and don't take a second upload of it in this mix
             if not picks:
                 self.downloader.finish_task(task, error="Couldn't find new songs this time. Try again later.")
                 return
