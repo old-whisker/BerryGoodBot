@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from audiofix import AudioFixer
 from downloader import SECTIONS, Downloader, default_ffmpeg, js_runtime
 from fresh import Fresh
 from library import Library
@@ -26,7 +27,8 @@ COOKIES = Path(os.environ.get("BERRY_COOKIES", HERE / "cookies.txt"))
 WEB_DIR = HERE.parent / "web"
 
 library = Library(LIBRARY_DIR)
-downloader = Downloader(library, cookies=COOKIES, ffmpeg=default_ffmpeg())
+fixer = AudioFixer(library, default_ffmpeg())
+downloader = Downloader(library, cookies=COOKIES, ffmpeg=default_ffmpeg(), fixer=fixer)
 push = Push(LIBRARY_DIR)
 fresh = Fresh(library, downloader, push, LIBRARY_DIR, cookies=COOKIES)
 podcasts = Podcasts(library, downloader, push, LIBRARY_DIR)
@@ -107,13 +109,14 @@ def public(track: dict) -> dict:
         for k in ("id", "title", "artist", "duration", "source_url", "size", "added_at")
     } | {"has_cover": bool(track.get("cover_file")), "section": track.get("section", "music"),
          "fresh": bool(track.get("fresh")), "podcast_id": track.get("podcast_id"),
-         "published_at": track.get("published_at"), "in_all": not track.get("hidden")}
+         "published_at": track.get("published_at"), "in_all": not track.get("hidden"),
+         "audio_rev": track.get("audio_rev", 0)}
 
 
 @app.get("/api/health")
 def health():
     return {"ok": True, "yt_dlp": yt_dlp.version.__version__, "cookies": COOKIES.exists(), "js_runtime": js_runtime(),
-            "web_version": web_version()}
+            "web_version": web_version(), "audiofix": fixer.status()}
 
 
 def web_version() -> str | None:

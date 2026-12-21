@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-21b';
+const APP_VERSION = '2026-12-22';
 
 /* ---------- helpers ---------- */
 
@@ -234,6 +234,7 @@ async function checkHealth() {
     state.ytdlp = info.yt_dlp;
     state.jsRuntime = info.js_runtime;
     state.webVersion = info.web_version;
+    state.audiofix = info.audiofix;
     setOnline(true);
     return true;
   } catch {
@@ -351,7 +352,7 @@ async function pollJobs() {
   }
   if (state.jobs.some((j) => j.status === 'done' && j.track_id && !state.server.has(j.track_id))) {
     await refreshTracks().catch(() => {});
-    if (state.autosave) saveMissing();
+    saveMissing();
   }
   renderJobs();
   if (state.jobs.some((j) => ['queued', 'downloading', 'processing'].includes(j.status))) {
@@ -466,9 +467,14 @@ async function loadLocal() {
   }
 }
 
-async function saveTrack(id) {
+// The PC evened out a song's volume (or cut talking from it) since this phone saved it.
+const isStale = (id) => state.local.has(id) && state.server.has(id)
+  && (state.local.get(id).audio_rev || 0) !== (state.server.get(id).audio_rev || 0);
+
+// replace: swap this phone's copy for the PC's newer one.
+async function saveTrack(id, replace = false) {
   const t = state.server.get(id);
-  if (!t || state.local.has(id) || state.saving.has(id)) return;
+  if (!t || (state.local.has(id) && !replace) || state.saving.has(id)) return;
   state.saving.add(id);
   renderTracks();
   try {
@@ -493,13 +499,15 @@ async function saveTrack(id) {
 }
 
 let savingAll = false;
-async function saveMissing() {
+// Updates saved songs the PC has since fixed, and (with all) saves every song not on the phone yet.
+async function saveMissing({ all = state.autosave } = {}) {
   if (savingAll) return;
   savingAll = true;
   try {
     for (const id of state.server.keys()) {
       if (!state.online) break;
-      await saveTrack(id);
+      if (isStale(id)) await saveTrack(id, true);
+      else if (all) await saveTrack(id);
     }
   } finally {
     savingAll = false;
@@ -1609,6 +1617,8 @@ $('sheet-remove-pl').addEventListener('click', async () => {
 async function openSettings() {
   $('autosave').checked = state.autosave;
   $('ytdlp').textContent = state.ytdlp || '–';
+  const fix = state.audiofix;
+  $('audiofix').textContent = !fix ? '–' : fix.done >= fix.total ? 'All songs ✓' : `${fix.done} of ${fix.total} songs`;
   $('appver').textContent = APP_VERSION + (state.webVersion && state.webVersion !== APP_VERSION ? ` (PC has ${state.webVersion})` : '');
   renderPushRow();
   $('jsruntime').textContent = !state.online ? '–' : state.jsRuntime ? `${state.jsRuntime} ✓` : 'Missing!';
@@ -1629,7 +1639,7 @@ $('autosave').addEventListener('change', (e) => {
 $('save-all').addEventListener('click', () => {
   closeSheets();
   if (!state.online) { toast('Your PC is offline.'); return; }
-  saveMissing();
+  saveMissing({ all: true });
 });
 $('open-log').addEventListener('click', () => {
   closeSheets();
@@ -1743,7 +1753,7 @@ async function sync() {
     // Re-send this device's notification subscription in case the PC's copy was lost.
     if (!sync.pushSent) { const sub = await currentPushSubscription().catch(() => null); if (sub) await sendSubscription(sub); sync.pushSent = true; }
     await pollJobs();
-    if (state.autosave) saveMissing();
+    saveMissing();
   } catch {
     /* went offline mid-sync; next tick retries */
   } finally {

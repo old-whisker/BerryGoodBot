@@ -63,7 +63,8 @@ class Library:
 
     def add(self, track_id: str, audio: Path, cover: Path | None, meta: dict) -> dict:
         audio_name = f"{track_id}{audio.suffix}"
-        shutil.move(str(audio), self.root / audio_name)
+        with self._lock:  # so sweep_orphan_audio can't mistake it for a leftover
+            shutil.move(str(audio), self.root / audio_name)
         cover_name = None
         if cover and cover.exists():
             cover_name = f"{track_id}{cover.suffix}"
@@ -81,6 +82,9 @@ class Library:
             self._save()
         return track
 
+    def _claimed_audio(self) -> set[str]:
+        return {t["audio_file"] for t in self._tracks.values()}
+
     def delete(self, track_id: str) -> bool:
         with self._lock:
             track = self._tracks.pop(track_id, None)
@@ -95,7 +99,10 @@ class Library:
                 self._write(self.progress_path, self._progress)
         for name in (track["audio_file"], track.get("cover_file")):
             if name:
-                (self.root / name).unlink(missing_ok=True)
+                try:
+                    (self.root / name).unlink(missing_ok=True)
+                except OSError:
+                    pass  # open right now (Windows); sweep_orphan_audio removes it on the next start
         return True
 
     # ---- Fresh mix -----------------------------------------------------------
@@ -114,6 +121,50 @@ class Library:
             if track.pop("fresh", None):
                 self._save()
             return track
+
+    # ---- volume levelling and cuts (audiofix.py) ----------------------------
+
+    AUDIO_SUFFIXES = (".m4a", ".mp3", ".aac")
+
+    def set_audiofix(self, track_id: str, info: dict):
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if track:
+                track["audiofix"] = info
+                self._save()
+
+    def replace_audio(self, track_id: str, new_audio: Path, info: dict, duration: float | None):
+        """Swap in a fixed copy of a song's audio. It gets a new file name, so a phone mid-way
+        through streaming the old one isn't disturbed (and Windows won't refuse to replace it)."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return
+            rev = track.get("audio_rev", 0) + 1
+            name = f"{track_id}-{rev}{new_audio.suffix}"
+            shutil.move(str(new_audio), self.root / name)
+            old = track["audio_file"]
+            track.update(audio_file=name, audio_rev=rev, audiofix=info, size=(self.root / name).stat().st_size)
+            if duration:
+                track["duration"] = duration
+            self._save()
+        try:
+            (self.root / old).unlink(missing_ok=True)
+        except OSError:
+            pass  # still open (being streamed); sweep_orphan_audio removes it on the next start
+
+    def sweep_orphan_audio(self):
+        """Delete audio files no song points to any more (old copies that were busy when replaced)."""
+        with self._lock:  # held throughout, so a song being added right now isn't swept away
+            used = self._claimed_audio()
+            for f in self.root.iterdir():
+                if f.is_dir() and f.name.startswith(".fix-"):
+                    shutil.rmtree(f, ignore_errors=True)  # left over from an interrupted fix
+                elif f.is_file() and f.suffix.lower() in self.AUDIO_SUFFIXES and f.name not in used:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
 
     # ---- songs that live only in playlists --------------------------------
 

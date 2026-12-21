@@ -12,7 +12,10 @@ iPhone (home-screen app)  ──Tailscale──▶  Windows PC
 - **The PC is only needed to add songs.** Everything already on the phone plays with the PC off.
 - **Links you add while the PC is off wait on the phone** and are sent automatically when the PC is reachable again.
 - **Nothing is exposed to the internet.** Tailscale makes the PC reachable only from your own signed-in devices.
-- **Audio is YouTube's native AAC stream (`.m4a`), saved without re-encoding.** Sources that aren't AAC are converted once at 192 kbps.
+- **Audio is YouTube's native AAC stream (`.m4a`).** Sources that aren't AAC are converted once at 192 kbps.
+- **Even volume:** your PC measures every song and turns it up or down to the same loudness (−16 LUFS), so you aren't reaching for the volume between songs. It's a plain volume change, not compression. A quiet song with sharp peaks is only raised as far as its peaks allow, so it may stay a little quieter. Songs that need it are re-encoded once at 256 kbps AAC (no audible loss). Songs already close to the target are left untouched.
+- **Talk cut from music videos:** for YouTube songs, sections that SponsorBlock users have marked as "non-music" (spoken intros, skits, "subscribe" plugs at the end) are cut out. This only works for videos someone has marked, which is common for popular music videos and rare for small channels.
+  - New songs are fixed as they download. Songs already in your library are worked through in the background while the PC is on (Settings → **Even volume & talk cut** shows progress). Songs saved on your phone are swapped for the fixed copy automatically. Podcasts are left alone.
 - **Supported sites:** YouTube and the [~1,800 sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), either single videos or whole playlists.
 
 ## Setup
