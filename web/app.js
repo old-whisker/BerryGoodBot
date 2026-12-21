@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-07';
+const APP_VERSION = '2026-12-21';
 
 /* ---------- helpers ---------- */
 
@@ -126,6 +126,7 @@ const state = {
   saving: new Set(),
   jobs: [],
   baseQueue: [],
+  queueKey: null,      // the list the queue came from (for shuffle rounds)
   queue: [],
   qi: -1,
   current: null,
@@ -243,6 +244,8 @@ async function refreshTracks() {
   const tracks = await (await api('/tracks')).json();
   for (const t of tracks) if (state.pendingKeeps.includes(t.id)) t.fresh = false; // PC not told yet
   state.server = new Map(tracks.map((t) => [t.id, t]));
+  const gone = Object.keys(heard).filter((id) => !state.server.has(id) && !state.local.has(id));
+  if (gone.length) { gone.forEach((id) => delete heard[id]); prefs.set('heard', heard); }
   for (const t of tracks) {
     const saved = state.local.get(t.id);
     if (saved && (sectionOf(saved) !== sectionOf(t) || !!saved.fresh !== !!t.fresh)) {
@@ -1054,17 +1057,58 @@ function recordWhilePlaying() {
 
 /* ---------- playback ---------- */
 
-function shuffled(ids, firstId) {
-  const rest = ids.filter((id) => id !== firstId);
-  for (let i = rest.length - 1; i > 0; i--) {
+/* Even shuffle: every song in a list gets a turn before any comes round again, even when the
+   app is closed and reopened between drives. Each list (All music, a playlist, ✨ Fresh...) has a
+   round. Shuffle plays the songs you haven't heard this round first, in random order, then the
+   rest, longest-ago first. Once a list has no unheard songs left, a new round starts. */
+const heard = prefs.get('heard', {});   // song id -> when it was last heard on this phone (ms)
+const rounds = prefs.get('rounds', {}); // list -> when its current round started (ms)
+const HEARD_AFTER_SECONDS = 30;         // a song counts as heard after this much, or if you skip it
+const listKey = () => `${state.section}:${state.view}`;
+
+function randomOrder(ids) {
+  const out = ids.slice();
+  for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [rest[i], rest[j]] = [rest[j], rest[i]];
+    [out[i], out[j]] = [out[j], out[i]];
   }
-  return firstId ? [firstId, ...rest] : rest;
+  return out;
+}
+
+const unheardIn = (key) => (id) => !heard[id] || heard[id] < (rounds[key] || 0);
+
+// Starts a new round for a list once every song in it that can play has had its turn.
+function maybeNewRound(key, ids) {
+  const unheard = unheardIn(key);
+  if (ids.some((id) => unheard(id) && isPlayable(id))) return;
+  rounds[key] = Date.now() + 1; // songs heard from now on count toward the new round
+  prefs.set('rounds', rounds);
+}
+
+function shuffled(ids, firstId, key = listKey()) {
+  maybeNewRound(key, ids);
+  const unheard = unheardIn(key);
+  const rest = ids.filter((id) => id !== firstId);
+  // The songs heard most recently go to the back, so a new round doesn't open with a song you just heard.
+  const recent = new Set(rest.filter((id) => heard[id]).sort((a, b) => heard[b] - heard[a]).slice(0, Math.floor(rest.length / 3)));
+  const backToBack = (a, b) => recent.has(a) - recent.has(b);
+  const fresh = randomOrder(rest.filter(unheard)).sort(backToBack);
+  const again = randomOrder(rest.filter((id) => !unheard(id))).sort(backToBack); // if the drive runs past this round
+  return [...(firstId ? [firstId] : []), ...fresh, ...again];
+}
+
+let heardMarked = null; // the song already counted as heard in this play
+function markHeard(id) {
+  if (!id || heardMarked === id) return;
+  heardMarked = id;
+  heard[id] = Date.now();
+  prefs.set('heard', heard);
+  if (state.shuffle) maybeNewRound(state.queueKey, state.baseQueue); // so a drive that runs past the round's end starts the next one
 }
 
 function playFromList(id) {
   state.baseQueue = visibleTracks().map((t) => t.id);
+  state.queueKey = listKey();
   state.queue = state.shuffle ? shuffled(state.baseQueue, id) : state.baseQueue.slice();
   state.qi = state.queue.indexOf(id);
   playCurrent();
@@ -1142,6 +1186,7 @@ function watchPlay(el, label) {
 }
 
 function afterTrackChange() {
+  if (heardMarked !== state.current) heardMarked = null;
   audio.loop = state.repeat === 'one';
   updatePositionState(); // a preloaded song already knows its length; otherwise this clears the old one
   renderProgress();
@@ -1216,6 +1261,7 @@ function step(dir, auto = false) {
     audio.currentTime = 0;
     return;
   }
+  if (dir > 0 && !auto) markHeard(state.current); // skipped: it had its turn
   const i = nextIndex(dir, auto);
   if (i < 0) { renderPlayState(); return; }
   state.qi = i;
@@ -1225,6 +1271,7 @@ function step(dir, auto = false) {
 // Normal path: start the next song a moment before this one ends.
 function onTimeUpdate() {
   renderProgress();
+  if (audio.currentTime >= Math.min(HEARD_AFTER_SECONDS, (audio.duration || Infinity) - 1)) markHeard(state.current);
   if (Date.now() - lastPositionReport > 10000) updatePositionState(); // correct any drift
   recordWhilePlaying();
   const left = audio.duration - audio.currentTime;
@@ -1233,6 +1280,7 @@ function onTimeUpdate() {
 
 // Fallback if the early handoff was missed (timeupdate can be sparse in the background).
 function onEnded() {
+  markHeard(state.current);
   recordProgress(state.current, audio, true);
   logPlay(`ended: ${trackById(state.current)?.title}`);
   if (canHandoff()) { handoff(false); return; }
@@ -1397,7 +1445,7 @@ $('shuffle').addEventListener('click', () => {
   state.shuffle = !state.shuffle;
   prefs.set('shuffle', state.shuffle);
   if (state.queue.length) {
-    state.queue = state.shuffle ? shuffled(state.baseQueue, state.current) : state.baseQueue.slice();
+    state.queue = state.shuffle ? shuffled(state.baseQueue, state.current, state.queueKey) : state.baseQueue.slice();
     state.qi = Math.max(0, state.queue.indexOf(state.current));
   }
   renderModes();
@@ -1419,8 +1467,8 @@ function playAll(shuffle) {
   renderModes();
   const playable = visibleTracks().filter((t) => isPlayable(t.id));
   if (!playable.length) { toast('No songs available to play right now.'); return; }
-  const first = shuffle ? playable[Math.floor(Math.random() * playable.length)] : playable[0];
-  playFromList(first.id);
+  const first = shuffle ? shuffled(playable.map((t) => t.id))[0] : playable[0].id;
+  playFromList(first);
 }
 $('play-all').addEventListener('click', () => playAll(false));
 $('shuffle-all').addEventListener('click', () => playAll(true));
