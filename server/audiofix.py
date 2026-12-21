@@ -144,7 +144,28 @@ def needs_fixing(track: dict) -> bool:
     if track.get("section", "music") != "music":
         return False
     done = track.get("audiofix")
-    return not done or done.get("v") != VERSION or (done.get("cuts") is None and bool(youtube_id(track)))
+    return not done or done.get("v") != VERSION or (done.get("cuts") is None and bool(_ask_sponsorblock(track)))
+
+
+def _ask_sponsorblock(track: dict) -> str | None:
+    """The video to look up, if this file hasn't been checked for talk yet. Never for a song you
+    trimmed yourself: SponsorBlock's times are for the full video."""
+    done = track.get("audiofix") or {}
+    if track.get("trim") or done.get("cuts") is not None:
+        return None
+    return youtube_id(track)
+
+
+def copy_cut(ffmpeg: str, src: Path, dst: Path, start: float, end: float | None):
+    """Cut without re-encoding (AAC cuts land within ~1/40 s)."""
+    cmd = [ffmpeg, "-hide_banner", "-nostats", "-y", "-ss", f"{start:.3f}", "-i", str(src), "-map", "0:a:0",
+           "-map_metadata", "0", "-c", "copy", "-movflags", "+faststart"]
+    if end is not None:
+        cmd += ["-t", f"{end - start:.3f}"]
+    _run(cmd + [str(dst)])
+
+
+MIN_TRIMMED_SECONDS = 10
 
 
 class AudioFixer:
@@ -154,6 +175,8 @@ class AudioFixer:
         self.library = library
         self.ffmpeg = ffmpeg_exe(ffmpeg_location)
         self.current: str | None = None
+        self._trim_lock = threading.Lock()
+        self._wake = threading.Event()  # set when there's new work (e.g. a trimmed song to re-measure)
         self._retry_after: dict[str, float] = {}  # track id -> time; songs SponsorBlock couldn't answer for
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -167,6 +190,34 @@ class AudioFixer:
         info = fix_file(self.ffmpeg, src, dst, video_id, duration)
         return (dst if info.pop("changed") else src), info
 
+    def trim(self, track_id: str, start: float, end: float | None) -> dict | None:
+        """Keep only start..end of the full song (seconds; end None = to the end). Always cuts from
+        the full song, so a trim can be redone or undone."""
+        with self._trim_lock:
+            track = self.library.get(track_id)
+            if not track:
+                return None
+            full = track.get("original_duration") or track.get("duration") or 0
+            start = 0.0 if start < 0.5 else start
+            end = None if end is None or (full and end >= full - 0.5) else end
+            if start == 0 and end is None:
+                track = self.library.untrim(track_id)
+                self._wake.set()
+                return track
+            if (end or full) - start < MIN_TRIMMED_SECONDS:
+                raise ValueError(f"That would leave less than {MIN_TRIMMED_SECONDS} seconds of the song.")
+            src = self.library.root / (track.get("original_file") or track["audio_file"])
+            work = self.library.root / f".fix-{track_id}-trim"
+            work.mkdir(exist_ok=True)
+            try:
+                dst = work / f"trimmed{src.suffix}"
+                copy_cut(self.ffmpeg, src, dst, start, end)
+                track = self.library.set_trim(track_id, dst, start, end, round((end or full) - start))
+                self._wake.set()
+                return track
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
     def _loop(self):
         time.sleep(20)  # let the server finish starting
         self.library.sweep_orphan_audio()
@@ -175,7 +226,8 @@ class AudioFixer:
                 now = time.time()
                 todo = [t for t in self.library.list() if needs_fixing(t) and self._retry_after.get(t["id"], 0) <= now]
                 if not todo:
-                    time.sleep(300)
+                    self._wake.wait(300)
+                    self._wake.clear()
                     continue
                 self._fix_existing(todo[0])
                 time.sleep(1)  # leave the PC some breathing room
@@ -188,24 +240,31 @@ class AudioFixer:
         self.current = track["id"]
         work = Path(src.parent / f".fix-{track['id']}")
         work.mkdir(exist_ok=True)
+        rev = track.get("audio_rev", 0)
         try:
             dst = work / "fixed.m4a"
+            video_id = _ask_sponsorblock(track)
             try:
-                info = fix_file(self.ffmpeg, src, dst, youtube_id(track), track.get("duration"))
+                info = fix_file(self.ffmpeg, src, dst, video_id, track.get("duration"))
+                if not video_id:  # keep the record of any earlier talk cut
+                    info["cuts"] = (track.get("audiofix") or {}).get("cuts", [])
+                    if info["cuts"] is None and not track.get("trim"):
+                        info["cuts"] = []
             except RuntimeError as e:  # unreadable file: note it and move on rather than retry forever
                 print(f"[audiofix] {track.get('title')}: {e}", flush=True)
-                self.library.set_audiofix(track["id"], {"v": VERSION, "error": True, "cuts": []})
+                self.library.set_audiofix(track["id"], {"v": VERSION, "error": True, "cuts": []}, rev)
                 return
             if info["cuts"] is None:
                 self._retry_after[track["id"]] = time.time() + 6 * 3600
             changed = info.pop("changed")
             duration = info.pop("duration", None)
             if changed:
-                self.library.replace_audio(track["id"], dst, info, duration)
+                if not self.library.replace_audio(track["id"], dst, info, duration, rev):
+                    return  # trimmed meanwhile: the next pass measures the new file
                 what = [f"{info['gain']:+.1f} dB" if info["gain"] else "", f"{len(info['cuts'])} cut(s)" if info["cuts"] else ""]
                 print(f"[audiofix] {track.get('title')}: {', '.join(w for w in what if w)}", flush=True)
             else:
-                self.library.set_audiofix(track["id"], info)
+                self.library.set_audiofix(track["id"], info, rev)
         finally:
             self.current = None
             shutil.rmtree(work, ignore_errors=True)

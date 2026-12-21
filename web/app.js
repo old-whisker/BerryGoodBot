@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-22';
+const APP_VERSION = '2026-12-23';
 
 /* ---------- helpers ---------- */
 
@@ -1156,7 +1156,7 @@ function playFromList(id) {
   state.queueKey = listKey();
   state.queue = state.shuffle ? shuffled(state.baseQueue, id) : state.baseQueue.slice();
   state.qi = state.queue.indexOf(id);
-  playCurrent();
+  return playCurrent();
 }
 
 // Where the queue goes next from state.qi, or -1 at the end. Skips songs that can't play right now.
@@ -1369,6 +1369,8 @@ function renderNowPlaying() {
     $('player-titles').classList.remove('expanded');
   }
   $('player-fresh').hidden = !t.fresh;
+  if (trimEdit && trimEdit.id !== t.id) trimEdit = null; // moved on to another song
+  renderTrim();
   renderPlayState();
 }
 
@@ -1484,7 +1486,93 @@ $('mini-open').addEventListener('click', () => { $('player').hidden = false; });
 $('player-titles').addEventListener('click', () => $('player-titles').classList.toggle('expanded'));
 $('pf-keep').addEventListener('click', () => keepFresh(state.current));
 $('pf-drop').addEventListener('click', () => dropFresh(state.current));
-$('player-close').addEventListener('click', () => { $('player').hidden = true; });
+$('player-close').addEventListener('click', () => { $('player').hidden = true; closeTrim(); });
+
+/* ---------- trimming an intro or outro ---------- */
+// Times are on the full song's clock. The phone plays the trimmed copy, so "here" in it is
+// its own position plus how much was already cut from the start.
+let trimEdit = null; // { id, start, end } while the trim panel is open
+
+const trimOffset = (t) => t?.trim?.start || 0;
+const fullLength = (t) => t?.original_duration || t?.duration || 0;
+
+function openTrim() {
+  const t = trackById(state.current);
+  if (!t) return;
+  if (!state.online || !state.server.has(t.id)) { toast('Connect to your PC to trim songs.'); return; }
+  trimEdit = { id: t.id, start: t.trim?.start || 0, end: t.trim?.end ?? null };
+  $('player').hidden = false;
+  renderTrim();
+}
+
+function closeTrim() {
+  trimEdit = null;
+  renderTrim();
+}
+
+function renderTrim() {
+  const t = trimEdit && trackById(trimEdit.id);
+  $('trim').hidden = !t;
+  $('trim-open').hidden = !!t || !state.current || sectionOf(trackById(state.current)) !== 'music';
+  if (!t) return;
+  const full = fullLength(t);
+  $('trim-start-t').textContent = trimEdit.start ? `from ${fmtTime(trimEdit.start)}` : 'from the beginning';
+  $('trim-end-t').textContent = trimEdit.end != null ? `to ${fmtTime(trimEdit.end)}` : `to the end (${fmtTime(full)})`;
+  $('trim-start-x').hidden = !trimEdit.start;
+  $('trim-end-x').hidden = trimEdit.end == null;
+  const unchanged = trimEdit.start === (t.trim?.start || 0) && trimEdit.end === (t.trim?.end ?? null);
+  $('trim-save').disabled = unchanged;
+  $('trim-undo').hidden = !t.trim;
+}
+
+// Where playback is, on the full song's clock.
+const hereOnFullClock = () => Math.round((trimOffset(trackById(trimEdit.id)) + audio.currentTime) * 10) / 10;
+
+$('trim-open').addEventListener('click', openTrim);
+$('trim-cancel').addEventListener('click', closeTrim);
+$('trim-start').addEventListener('click', () => {
+  if (state.current !== trimEdit.id) return;
+  const here = hereOnFullClock();
+  if (trimEdit.end != null && here >= trimEdit.end - 10) { toast('The start has to be at least 10 seconds before the end.'); return; }
+  trimEdit.start = here;
+  renderTrim();
+});
+$('trim-end').addEventListener('click', () => {
+  if (state.current !== trimEdit.id) return;
+  const here = hereOnFullClock();
+  if (here <= trimEdit.start + 10) { toast('The end has to be at least 10 seconds after the start.'); return; }
+  trimEdit.end = here;
+  renderTrim();
+});
+$('trim-start-x').addEventListener('click', () => { trimEdit.start = 0; renderTrim(); });
+$('trim-end-x').addEventListener('click', () => { trimEdit.end = null; renderTrim(); });
+$('trim-save').addEventListener('click', () => saveTrim(trimEdit.start, trimEdit.end));
+$('trim-undo').addEventListener('click', () => {
+  if (confirm('Put back the full song, intro and outro included?')) saveTrim(0, null);
+});
+
+async function saveTrim(start, end) {
+  const id = trimEdit.id;
+  const before = trimOffset(trackById(id));
+  $('trim-save').disabled = true;
+  const updated = await playlistCall(`/tracks/${id}/trim`, 'POST', { start, end }); // shows any error
+  if (!updated) { renderTrim(); return; }
+  closeTrim();
+  toast(updated.trim ? 'Trimmed.' : 'Full song restored.');
+  await refreshTracks().catch(() => {});
+  if (state.local.has(id)) await saveTrack(id, true); // swap this phone's copy for the trimmed one
+  if (state.current !== id) return;
+  // Carry on from the same moment in the new copy (or its new start, if that moment was cut).
+  const at = Math.max(0, audio.currentTime + before - trimOffset(trackById(id)));
+  const wasPlaying = !audio.paused;
+  const url = await resolveSrc(id);
+  if (!url) return;
+  startTrack(id, url);
+  audio.addEventListener('loadedmetadata', () => {
+    audio.currentTime = Math.min(at, Math.max(0, audio.duration - 1));
+    if (!wasPlaying) audio.pause();
+  }, { once: true });
+}
 
 $('shuffle').addEventListener('click', () => {
   state.shuffle = !state.shuffle;
@@ -1560,6 +1648,7 @@ function openTrackSheet(id) {
   if (pl) $('sheet-remove-pl').textContent = `Remove from “${pl.name}”`;
   $('sheet-move').hidden = !state.server.has(id) || !!t.fresh;
   $('sheet-keep').hidden = !t.fresh;
+  $('sheet-trim').hidden = !state.server.has(id) || sectionOf(t) !== 'music';
   $('sheet-played').hidden = !isResumable(t);
   $('sheet-played').textContent = progress[id]?.played || progress[id]?.pos > 10 ? 'Mark as unplayed' : 'Mark as played';
   $('sheet-move').textContent = `Move to ${SECTION_NAMES[otherSection(sectionOf(t))]}`;
@@ -1587,6 +1676,15 @@ $('sheet-played').addEventListener('click', () => {
   progress[sheetTrack] = { pos: 0, played, at: Date.now() };
   persistProgress(true);
   renderTracks();
+});
+$('sheet-trim').addEventListener('click', async () => {
+  closeSheets();
+  const id = sheetTrack;
+  if (!state.online || !state.server.has(id)) { toast('Connect to your PC to trim songs.'); return; }
+  if (state.current !== id) await playFromList(id);
+  if (state.current !== id) return; // couldn't play it
+  $('player').hidden = false;
+  openTrim();
 });
 $('sheet-move').addEventListener('click', async () => {
   closeSheets();

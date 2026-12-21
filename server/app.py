@@ -69,6 +69,11 @@ class TrackUpdate(BaseModel):
     in_all: bool | None = None  # False: show it only in its playlists, not in All music/podcasts
 
 
+class TrimRequest(BaseModel):
+    start: float = Field(0, ge=0)  # seconds into the full song
+    end: float | None = Field(None, gt=0)  # None: to the end
+
+
 class PodcastRequest(BaseModel):
     link: str  # a feed URL or an Apple Podcasts page link
 
@@ -110,7 +115,8 @@ def public(track: dict) -> dict:
     } | {"has_cover": bool(track.get("cover_file")), "section": track.get("section", "music"),
          "fresh": bool(track.get("fresh")), "podcast_id": track.get("podcast_id"),
          "published_at": track.get("published_at"), "in_all": not track.get("hidden"),
-         "audio_rev": track.get("audio_rev", 0)}
+         "audio_rev": track.get("audio_rev", 0), "trim": track.get("trim"),
+         "original_duration": track.get("original_duration")}
 
 
 @app.get("/api/health")
@@ -161,6 +167,21 @@ def update_track(track_id: str, req: TrackUpdate):
         if not track:
             raise HTTPException(400, "Add it to a playlist first, so it still has somewhere to live.")
     return public(track)
+
+
+@app.post("/api/tracks/{track_id}/trim")
+def trim_track(track_id: str, req: TrimRequest):
+    """Cut a song's intro and/or outro. start 0 and no end puts the full song back."""
+    library.get(track_id) or _404()
+    if req.end is not None and req.end <= req.start:
+        raise HTTPException(400, "The end has to come after the start.")
+    try:
+        track = fixer.trim(track_id, req.start, req.end)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError:
+        raise HTTPException(500, "Couldn't cut that song. Check the PC's log.")
+    return public(track or _404())
 
 
 @app.delete("/api/tracks/{track_id}")

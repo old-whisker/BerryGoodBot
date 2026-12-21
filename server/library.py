@@ -83,7 +83,7 @@ class Library:
         return track
 
     def _claimed_audio(self) -> set[str]:
-        return {t["audio_file"] for t in self._tracks.values()}
+        return {t[k] for t in self._tracks.values() for k in ("audio_file", "original_file") if t.get(k)}
 
     def delete(self, track_id: str) -> bool:
         with self._lock:
@@ -97,7 +97,7 @@ class Library:
             self._save_playlists()
             if self._progress.pop(track_id, None):
                 self._write(self.progress_path, self._progress)
-        for name in (track["audio_file"], track.get("cover_file")):
+        for name in (track["audio_file"], track.get("original_file"), track.get("cover_file")):
             if name:
                 try:
                     (self.root / name).unlink(missing_ok=True)
@@ -126,32 +126,88 @@ class Library:
 
     AUDIO_SUFFIXES = (".m4a", ".mp3", ".aac")
 
-    def set_audiofix(self, track_id: str, info: dict):
+    def set_audiofix(self, track_id: str, info: dict, expected_rev: int | None = None):
         with self._lock:
             track = self._tracks.get(track_id)
-            if track:
+            if track and (expected_rev is None or track.get("audio_rev", 0) == expected_rev):
                 track["audiofix"] = info
                 self._save()
 
-    def replace_audio(self, track_id: str, new_audio: Path, info: dict, duration: float | None):
-        """Swap in a fixed copy of a song's audio. It gets a new file name, so a phone mid-way
-        through streaming the old one isn't disturbed (and Windows won't refuse to replace it)."""
+    def _swap_audio(self, track: dict, new_audio: Path) -> str:
+        """Give the song a new audio file under a new name (call with the lock held), so a phone
+        mid-way through streaming the old one isn't disturbed and Windows won't refuse. Returns
+        the old file name."""
+        rev = track.get("audio_rev", 0) + 1
+        name = f"{track['id']}-{rev}{new_audio.suffix}"
+        shutil.move(str(new_audio), self.root / name)
+        old = track["audio_file"]
+        track.update(audio_file=name, audio_rev=rev, size=(self.root / name).stat().st_size)
+        return old
+
+    def _unlink(self, name: str | None):
+        if not name:
+            return
+        try:
+            (self.root / name).unlink(missing_ok=True)
+        except OSError:
+            pass  # still open (being streamed); sweep_orphan_audio removes it on the next start
+
+    def replace_audio(self, track_id: str, new_audio: Path, info: dict, duration: float | None,
+                      expected_rev: int | None = None) -> bool:
+        """Swap in a fixed copy of a song's audio, unless it changed (e.g. was trimmed) meanwhile."""
         with self._lock:
             track = self._tracks.get(track_id)
-            if not track:
-                return
-            rev = track.get("audio_rev", 0) + 1
-            name = f"{track_id}-{rev}{new_audio.suffix}"
-            shutil.move(str(new_audio), self.root / name)
-            old = track["audio_file"]
-            track.update(audio_file=name, audio_rev=rev, audiofix=info, size=(self.root / name).stat().st_size)
+            if not track or (expected_rev is not None and track.get("audio_rev", 0) != expected_rev):
+                return False
+            old = self._swap_audio(track, new_audio)
+            track["audiofix"] = info
             if duration:
                 track["duration"] = duration
             self._save()
-        try:
-            (self.root / old).unlink(missing_ok=True)
-        except OSError:
-            pass  # still open (being streamed); sweep_orphan_audio removes it on the next start
+        if old != track.get("original_file"):
+            self._unlink(old)
+        return True
+
+    # ---- trimming intros and outros by hand ----------------------------------
+
+    def _remeasure(self, track: dict):
+        """Have audiofix measure the song's loudness again (what's left may be louder or quieter)."""
+        track["audiofix"] = {**(track.get("audiofix") or {}), "v": 0}
+
+    def set_trim(self, track_id: str, trimmed: Path, start: float, end: float | None, duration: float) -> dict | None:
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if not track.get("original_file"):  # first trim: keep the full song
+                track["original_file"] = track["audio_file"]
+                track["original_duration"] = track.get("duration")
+            old = self._swap_audio(track, trimmed)
+            track.update(trim={"start": round(start, 2), "end": round(end, 2) if end is not None else None},
+                         duration=duration)
+            self._remeasure(track)
+            self._save()
+        if old != track["original_file"]:
+            self._unlink(old)
+        return track
+
+    def untrim(self, track_id: str) -> dict | None:
+        """Put the full song back."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if not track.get("original_file"):
+                return track
+            old = track["audio_file"]
+            track.update(audio_file=track.pop("original_file"), audio_rev=track.get("audio_rev", 0) + 1)
+            track["size"] = (self.root / track["audio_file"]).stat().st_size
+            track["duration"] = track.pop("original_duration", None) or track.get("duration")
+            track.pop("trim", None)
+            self._remeasure(track)
+            self._save()
+        self._unlink(old)
+        return track
 
     def sweep_orphan_audio(self):
         """Delete audio files no song points to any more (old copies that were busy when replaced)."""

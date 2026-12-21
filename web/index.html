@@ -91,6 +91,17 @@
       <button id="next" class="icon-btn" type="button" aria-label="Next"></button>
       <button id="repeat" class="icon-btn toggle" type="button" aria-label="Repeat"></button>
     </div>
+    <button id="trim-open" class="trim-open" type="button">✂ Trim intro/outro</button>
+    <div id="trim" class="trim" hidden>
+      <p class="trim-hint">Play to where the music starts and tap <b>Start here</b>. Then where it should end, <b>End here</b>. Drag the bar above to jump.</p>
+      <div class="trim-row"><button id="trim-start" type="button">Start here</button><span id="trim-start-t"></span><button id="trim-start-x" class="trim-x" type="button" aria-label="Clear start">✕</button></div>
+      <div class="trim-row"><button id="trim-end" type="button">End here</button><span id="trim-end-t"></span><button id="trim-end-x" class="trim-x" type="button" aria-label="Clear end">✕</button></div>
+      <div class="trim-actions">
+        <button id="trim-cancel" type="button">Cancel</button>
+        <button id="trim-save" class="primary" type="button">Save</button>
+      </div>
+      <button id="trim-undo" class="trim-undo" type="button" hidden>Restore the full song</button>
+    </div>
   </section>
 
   <!-- Bottom sheets -->
@@ -102,6 +113,7 @@
     <button id="sheet-remove-pl" type="button" hidden>Remove from playlist</button>
     <button id="sheet-played" type="button" hidden>Mark as played</button>
     <button id="sheet-keep" type="button" hidden>Keep in my library</button>
+    <button id="sheet-trim" type="button">Trim intro/outro…</button>
     <button id="sheet-move" type="button">Move to Podcasts</button>
     <button id="sheet-save" type="button">Save to this device</button>
     <button id="sheet-source" type="button">Open original link</button>
