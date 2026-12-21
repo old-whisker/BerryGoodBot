@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-11-19';
+const APP_VERSION = '2026-12-07';
 
 /* ---------- helpers ---------- */
 
@@ -909,7 +909,7 @@ function renderTracks() {
   $('empty').hidden = inShows || (pl ? list.length > 0 : allTracks().length > 0);
   $('fresh-actions').hidden = !(state.view === 'fresh' && state.section === 'music');
   $('empty').textContent = state.view === 'fresh' && state.section === 'music'
-    ? 'No Fresh mix right now. Each evening your PC offers about 20 new songs related to your music. Or fetch some now.'
+    ? `No Fresh mix right now. Each evening your PC offers about ${state.fresh?.size || 30} new songs related to your music. Or fetch some now.`
     : pl ? `This playlist is empty. Use ${state.section === 'music' ? 'a song’s' : 'an episode’s'} ⋯ menu to add it here.`
     : state.section === 'music' ? 'No music yet. Paste a link above to add some.'
     : 'No podcasts yet. Paste a link above while on this tab, or move something here from Music with its ⋯ menu.';
