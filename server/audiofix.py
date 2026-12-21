@@ -34,7 +34,7 @@ BITRATE = "256k"
 SPONSORBLOCK = "https://sponsor.ajay.app/api/skipSegments/"
 CATEGORIES = ["music_offtopic"]  # "Non-music section" in a music video
 MIN_CUT_SECONDS = 1.0
-MAX_CUT_SHARE = 0.5      # if "non-music" covers more than this, the data is wrong: don't cut
+MIN_KEPT_SECONDS = 60    # if cutting would leave less than this, the data is wrong: don't cut
 VERSION = 1              # bump to redo every song after changing the rules above
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flashing up on Windows
 
@@ -115,7 +115,9 @@ def fix_file(ffmpeg: str, src: Path, dst: Path, video_id: str | None, duration: 
         except Unavailable as e:
             print(f"[audiofix] SponsorBlock unavailable: {e}", flush=True)
             cuts = None
-    if cuts and duration and sum(e - s for s, e in cuts) > duration * MAX_CUT_SHARE:
+    # Long music videos can be mostly film (Telephone is ~60% non-music), so only a cut that would
+    # leave almost nothing is treated as bad data.
+    if cuts and duration and duration - sum(min(e, duration) - s for s, e in cuts) < MIN_KEPT_SECONDS:
         cuts = []
     lufs, peak = measure(ffmpeg, src, cuts or [])
     if lufs < -70:  # silence (or nothing decodable): leave it be
