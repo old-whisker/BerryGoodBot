@@ -64,6 +64,7 @@ class PlaylistRequest(BaseModel):
 class TrackUpdate(BaseModel):
     section: str | None = None
     keep: bool = False  # move a Fresh song into the library for good
+    in_all: bool | None = None  # False: show it only in its playlists, not in All music/podcasts
 
 
 class PodcastRequest(BaseModel):
@@ -106,7 +107,7 @@ def public(track: dict) -> dict:
         for k in ("id", "title", "artist", "duration", "source_url", "size", "added_at")
     } | {"has_cover": bool(track.get("cover_file")), "section": track.get("section", "music"),
          "fresh": bool(track.get("fresh")), "podcast_id": track.get("podcast_id"),
-         "published_at": track.get("published_at")}
+         "published_at": track.get("published_at"), "in_all": not track.get("hidden")}
 
 
 @app.get("/api/health")
@@ -152,6 +153,10 @@ def update_track(track_id: str, req: TrackUpdate):
         track = library.set_section(track_id, _section(req.section))
     if req.keep:
         track = library.keep(track_id)
+    if req.in_all is not None:
+        track = library.set_in_all(track_id, req.in_all)
+        if not track:
+            raise HTTPException(400, "Add it to a playlist first, so it still has somewhere to live.")
     return public(track)
 
 

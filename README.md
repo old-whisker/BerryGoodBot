@@ -83,6 +83,7 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
 - **Playlists:** the row of tabs under the search box switches between **All** and that side's playlists. Playlists belong to the side they were created on.
   - **+ New** creates a playlist.
   - A song's **⋯** menu → **Add to playlist…** adds or removes it (tap a playlist to toggle it). When viewing a playlist, the menu also offers **Remove from "…"**.
+  - **Playlist-only songs:** in the same list, untick **All music** (or **All podcasts**) to keep a song only in its playlists, e.g. study music you don't want in your everyday mix. A song has to be in at least one playlist first. If it later leaves its last playlist (or that playlist is deleted), it goes back to All automatically.
   - Tap the **selected** tab again to rename or delete the playlist. Deleting a playlist never deletes its songs.
   - Play and Shuffle play the playlist you're viewing.
   - Playlists are stored on your PC, so they sync to every device. Changing them needs the PC online; viewing and playing works offline.

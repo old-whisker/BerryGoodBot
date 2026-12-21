@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-21';
+const APP_VERSION = '2026-12-21b';
 
 /* ---------- helpers ---------- */
 
@@ -181,7 +181,8 @@ function visibleTracks() {
   const list = pl ? pl.track_ids.map(trackById).filter(Boolean)
     : state.view === 'fresh' && state.section === 'music' ? allTracks({ fresh: true })
     : state.view === 'shows' && state.section === 'podcasts' ? []
-    : showId ? allTracks().filter((t) => t.podcast_id === showId) : allTracks();
+    : showId ? allTracks().filter((t) => t.podcast_id === showId)
+    : allTracks().filter((t) => t.in_all !== false); // some songs live only in their playlists
   const shown = list.filter((t) => !removing.has(t.id));
   return q ? shown.filter((t) => `${t.title} ${t.artist}`.toLowerCase().includes(q)) : shown;
 }
@@ -248,8 +249,8 @@ async function refreshTracks() {
   if (gone.length) { gone.forEach((id) => delete heard[id]); prefs.set('heard', heard); }
   for (const t of tracks) {
     const saved = state.local.get(t.id);
-    if (saved && (sectionOf(saved) !== sectionOf(t) || !!saved.fresh !== !!t.fresh)) {
-      const meta = { ...saved, section: t.section, fresh: t.fresh };
+    if (saved && (sectionOf(saved) !== sectionOf(t) || !!saved.fresh !== !!t.fresh || saved.in_all !== t.in_all)) {
+      const meta = { ...saved, section: t.section, fresh: t.fresh, in_all: t.in_all };
       state.local.set(t.id, meta);
       db.put('tracks', meta).catch(() => {});
     }
@@ -856,30 +857,65 @@ $('pl-rename').addEventListener('click', async () => {
 $('pl-delete').addEventListener('click', async () => {
   const pl = currentPlaylist();
   closeSheets();
-  if (!confirm(`Delete the playlist “${pl.name}”? The songs stay in your library.`)) return;
-  if (await playlistCall(`/playlists/${pl.id}`, 'DELETE')) await refreshPlaylists().catch(() => {});
+  const onlyHere = pl.track_ids.filter((id) => trackById(id)?.in_all === false).length;
+  const note = onlyHere ? ` ${onlyHere} song${onlyHere === 1 ? '' : 's'} shown only in playlists will go back to All if this was their only one.` : '';
+  if (!confirm(`Delete the playlist “${pl.name}”? The songs stay in your library.${note}`)) return;
+  if (await playlistCall(`/playlists/${pl.id}`, 'DELETE')) {
+    await refreshPlaylists().catch(() => {});
+    await refreshTracks().catch(() => {});
+  }
 });
 
 // "Add to playlist" picker: tap a playlist to add or remove the song.
 function openPickSheet(trackId) {
   sheetTrack = trackId;
-  $('pick-title').textContent = `Add “${trackById(trackId)?.title}” to…`;
+  $('pick-title').textContent = `Where “${trackById(trackId)?.title}” appears`;
   renderPickList();
   openSheet($('pick-sheet'));
 }
 
 function renderPickList() {
-  const section = sectionOf(trackById(sheetTrack));
-  $('pick-list').innerHTML = state.playlists.filter((pl) => sectionOf(pl) === section).map((pl) => {
-    const on = pl.track_ids.includes(sheetTrack);
-    return `<button type="button" class="pick${on ? ' on' : ''}" data-pick="${pl.id}">
-      <span>${esc(pl.name)}</span><span class="check">${on ? ICONS.local : ''}</span></button>`;
-  }).join('') || '<p class="empty-note">No playlists yet.</p>';
+  const t = trackById(sheetTrack);
+  const section = sectionOf(t);
+  const row = (id, name, on, cls = '') => `<button type="button" class="pick${on ? ' on' : ''}${cls}" data-pick="${id}">
+      <span>${esc(name)}</span><span class="check">${on ? ICONS.local : ''}</span></button>`;
+  // Untick All to keep a song only in its playlists (e.g. study music out of your everyday mix).
+  const all = t?.fresh ? '' : row(ALL_ROW, `All ${SECTION_NAMES[section].toLowerCase()}`, t?.in_all !== false, ' all-row');
+  $('pick-list').innerHTML = all + (state.playlists.filter((pl) => sectionOf(pl) === section)
+    .map((pl) => row(pl.id, pl.name, pl.track_ids.includes(sheetTrack))).join('')
+    || '<p class="empty-note">No playlists yet.</p>');
+}
+const ALL_ROW = '__all';
+
+async function setInAll(id, inAll) {
+  const t = trackById(id);
+  if (!inAll && !state.playlists.some((pl) => pl.track_ids.includes(id))) {
+    toast('Add it to a playlist first, so it still has somewhere to live.');
+    return;
+  }
+  const updated = await playlistCall(`/tracks/${id}`, 'PATCH', { in_all: inAll });
+  if (!updated) return;
+  await refreshTracks().catch(() => {});
+  toast(inAll ? `“${t.title}” is back in All ${SECTION_NAMES[sectionOf(t)].toLowerCase()}.`
+    : `“${t.title}” now shows only in its playlists.`);
+}
+
+// After a song leaves a playlist: if it was playlist-only and now has no playlist, the PC put it back in All.
+async function afterLeavingPlaylist(id) {
+  const t = trackById(id);
+  if (t?.in_all !== false || state.playlists.some((pl) => pl.track_ids.includes(id))) return;
+  await refreshTracks().catch(() => {});
+  toast(`“${t.title}” is in no playlists now, so it’s back in All ${SECTION_NAMES[sectionOf(t)].toLowerCase()}.`);
 }
 
 $('pick-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-pick]');
   if (!btn) return;
+  if (btn.dataset.pick === ALL_ROW) {
+    await setInAll(sheetTrack, trackById(sheetTrack)?.in_all === false);
+    renderPickList();
+    return;
+  }
   const pl = state.playlists.find((p) => p.id === btn.dataset.pick);
   const on = pl.track_ids.includes(sheetTrack);
   const updated = on
@@ -888,6 +924,7 @@ $('pick-list').addEventListener('click', async (e) => {
   if (!updated) return;
   if (!on) markKept(sheetTrack); // the PC keeps a Fresh song once it's in a playlist
   setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  if (on) await afterLeavingPlaylist(sheetTrack);
   renderPickList();
 });
 
@@ -1564,7 +1601,9 @@ $('sheet-remove-pl').addEventListener('click', async () => {
   closeSheets();
   const pl = currentPlaylist();
   const updated = pl && await playlistCall(`/playlists/${pl.id}/tracks/${sheetTrack}`, 'DELETE');
-  if (updated) setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  if (!updated) return;
+  setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  await afterLeavingPlaylist(sheetTrack);
 });
 
 async function openSettings() {

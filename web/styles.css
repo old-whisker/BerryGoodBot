@@ -225,6 +225,7 @@ main { padding: 4px 16px 0; }
   border-radius: 12px; background: var(--surface-2); text-align: left; font-weight: 500;
 }
 .pick .check { width: 20px; height: 20px; color: var(--ok); }
+.pick.all-row { margin-bottom: 6px; }
 .pick .check svg { width: 20px; height: 20px; }
 .empty-note { color: var(--muted); margin: 4px 2px; font-size: 14px; }
 

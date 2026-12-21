@@ -115,6 +115,33 @@ class Library:
                 self._save()
             return track
 
+    # ---- songs that live only in playlists --------------------------------
+
+    def set_in_all(self, track_id: str, in_all: bool) -> dict | None:
+        """Show or hide a song in All music/podcasts. A song can only be hidden while it's in a
+        playlist, so it always has somewhere to live. Returns None if that rule stops it."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if in_all:
+                track.pop("hidden", None)
+            elif any(track_id in pl["track_ids"] for pl in self._playlists.values()):
+                track["hidden"] = True
+            else:
+                return None
+            self._save()
+            return track
+
+    def _unhide_orphans(self):
+        """A hidden song that's no longer in any playlist goes back to All."""
+        in_playlists = {tid for pl in self._playlists.values() for tid in pl["track_ids"]}
+        orphans = [t for t in self._tracks.values() if t.get("hidden") and t["id"] not in in_playlists]
+        for t in orphans:
+            del t["hidden"]
+        if orphans:
+            self._save()
+
     # ---- listening progress -----------------------------------------------
 
     def merge_progress(self, entries: dict[str, dict]) -> dict[str, dict]:
@@ -147,6 +174,7 @@ class Library:
                 if pl.get("section", "music") != section and track_id in pl["track_ids"]:
                     pl["track_ids"].remove(track_id)
             self._save_playlists()
+            self._unhide_orphans()
             return track
 
     @staticmethod
@@ -180,6 +208,7 @@ class Library:
             if not self._playlists.pop(playlist_id, None):
                 return False
             self._save_playlists()
+            self._unhide_orphans()
             return True
 
     def add_to_playlist(self, playlist_id: str, track_id: str) -> dict | None:
@@ -202,4 +231,5 @@ class Library:
             if track_id in pl["track_ids"]:
                 pl["track_ids"].remove(track_id)
                 self._save_playlists()
+                self._unhide_orphans()
             return self._public_playlist(pl)
