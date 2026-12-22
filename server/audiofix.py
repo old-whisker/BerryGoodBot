@@ -3,9 +3,10 @@
 iPhone web apps can't change a song's volume while playing (iOS ignores the volume setting, and
 routing audio through Web Audio stops it in the background). So the PC fixes the files:
 
-- Loudness: each song is measured (EBU R128) and turned up or down to TARGET_LUFS, without
-  squashing it: a plain gain change, held back so the peaks stay below MAX_TRUE_PEAK. Songs already
-  within MIN_CHANGE_DB of the target are left untouched.
+- Loudness: each song is measured (EBU R128) and turned up or down to TARGET_LUFS. Turning a song
+  up can push its sharpest peaks (drum hits, mostly) past MAX_TRUE_PEAK; a limiter catches just
+  those moments, by up to MAX_LIMIT_DB. A song that would need more than that stays a bit quieter.
+  Songs already within MIN_CHANGE_DB of the target are left untouched.
 - Talking: for YouTube songs, SponsorBlock's community-marked "non-music" sections (intros,
   skits, "subscribe to my channel" at the end...) are cut out.
 
@@ -28,14 +29,15 @@ import urllib.request
 from pathlib import Path
 
 TARGET_LUFS = -16.0      # Apple Music's level; loud enough for the car, leaves room for quiet songs
-MAX_TRUE_PEAK = -1.5     # dBTP; don't turn a song up past this, so nothing clips (AAC adds ~0.5)
-MIN_CHANGE_DB = 1.0      # smaller differences aren't noticeable, so don't re-encode for them
+MAX_TRUE_PEAK = -1.5     # dBTP; nothing goes past this, so nothing clips (AAC adds ~0.5)
+MAX_LIMIT_DB = 8.0       # how far the limiter may pull down the peaks of a song that's turned up
+MIN_CHANGE_DB = 0.5      # smaller differences aren't noticeable, so don't re-encode for them
 BITRATE = "256k"
 SPONSORBLOCK = "https://sponsor.ajay.app/api/skipSegments/"
 CATEGORIES = ["music_offtopic"]  # "Non-music section" in a music video
 MIN_CUT_SECONDS = 1.0
 MIN_KEPT_SECONDS = 60    # if cutting would leave less than this, the data is wrong: don't cut
-VERSION = 1              # bump to redo every song after changing the rules above
+VERSION = 2              # bump to redo every song after changing the rules above
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flashing up on Windows
 
 
@@ -96,13 +98,27 @@ def _cut_filter(cuts: list[tuple[float, float]]) -> str:
     return f"aselect='not({drop})',asetpts=N/SR/TB,"
 
 
-def measure(ffmpeg: str, path: Path, cuts: list[tuple[float, float]]) -> tuple[float, float]:
-    """Integrated loudness (LUFS) and true peak (dBTP) of what will be kept."""
+def measure(ffmpeg: str, path: Path, cuts: list[tuple[float, float]]) -> tuple[float, float, int]:
+    """Integrated loudness (LUFS), true peak (dBTP) and sample rate of what will be kept."""
+    # dualmono: a mono song comes out of both speakers, so it plays 3 dB louder than it measures.
     err = _run([ffmpeg, "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0",
-                "-af", f"{_cut_filter(cuts)}loudnorm=I={TARGET_LUFS}:TP={MAX_TRUE_PEAK}:print_format=json",
-                "-f", "null", "-"])
-    stats = json.loads(err[err.rindex("{"):err.rindex("}") + 1])
-    return float(stats["input_i"]), float(stats["input_tp"])
+                "-af", f"{_cut_filter(cuts)}ebur128=peak=true:dualmono=true:framelog=quiet", "-f", "null", "-"])
+    rate = re.search(r"Audio:.*?(\d+) Hz", err)
+    summary = err[err.rindex("Integrated loudness:"):]
+    lufs = float(re.search(r"I:\s*(\S+) LUFS", summary).group(1))
+    peak = float(re.search(r"Peak:\s*(\S+) dBFS", summary).group(1))
+    return lufs, peak, int(rate.group(1)) if rate else 44100
+
+
+def _render(ffmpeg: str, src: Path, dst: Path, cuts: list[tuple[float, float]], gain: float, limit: bool, rate: int):
+    level = f"volume={gain:.2f}dB"
+    if limit:  # at 4x the sample rate, so it also catches peaks that fall between samples
+        ceiling = 10 ** (MAX_TRUE_PEAK / 20)
+        level += (f",aresample={rate * 4},alimiter=level=false:limit={ceiling:.4f}:attack=5:release=100,"
+                  f"aresample={rate}")
+    _run([ffmpeg, "-hide_banner", "-nostats", "-y", "-i", str(src), "-map", "0:a:0", "-map_metadata", "0",
+          "-af", f"{_cut_filter(cuts)}{level}", "-c:a", "aac", "-b:a", BITRATE,
+          "-movflags", "+faststart", str(dst)])
 
 
 def fix_file(ffmpeg: str, src: Path, dst: Path, video_id: str | None, duration: float | None) -> dict:
@@ -119,17 +135,27 @@ def fix_file(ffmpeg: str, src: Path, dst: Path, video_id: str | None, duration: 
     # leave almost nothing is treated as bad data.
     if cuts and duration and duration - sum(min(e, duration) - s for s, e in cuts) < MIN_KEPT_SECONDS:
         cuts = []
-    lufs, peak = measure(ffmpeg, src, cuts or [])
-    if lufs < -70:  # silence (or nothing decodable): leave it be
+    lufs, peak, rate = measure(ffmpeg, src, cuts or [])
+    if lufs <= -70:  # silence (or nothing decodable): leave it be
         return {"v": VERSION, "lufs": None, "gain": 0.0, "cuts": cuts, "changed": False}
-    gain = round(min(TARGET_LUFS - lufs, MAX_TRUE_PEAK - peak), 1)
+    room = MAX_TRUE_PEAK - peak  # how far it can go up before the limiter has to step in
+    gain = TARGET_LUFS - lufs
+    if gain > 0:
+        gain = min(gain, max(0.0, room + MAX_LIMIT_DB))
     if abs(gain) < MIN_CHANGE_DB:
         gain = 0.0
-    info = {"v": VERSION, "lufs": round(lufs, 1), "gain": gain, "cuts": cuts, "changed": bool(gain or cuts)}
+    info = {"v": VERSION, "lufs": round(lufs, 1), "gain": round(gain, 1), "cuts": cuts, "changed": bool(gain or cuts)}
     if info["changed"]:
-        _run([ffmpeg, "-hide_banner", "-nostats", "-y", "-i", str(src), "-map", "0:a:0", "-map_metadata", "0",
-              "-af", f"{_cut_filter(cuts or [])}volume={gain}dB", "-c:a", "aac", "-b:a", BITRATE,
-              "-movflags", "+faststart", str(dst)])
+        limit = gain > max(0.0, room)
+        _render(ffmpeg, src, dst, cuts or [], gain, limit, rate)
+        if limit:
+            # Limiting takes a little loudness away too. If it's noticeable, make up for it once.
+            short = TARGET_LUFS - measure(ffmpeg, dst, [])[0]
+            extra = min(short, room + MAX_LIMIT_DB - gain)
+            if extra >= 0.3:
+                gain += extra
+                _render(ffmpeg, src, dst, cuts or [], gain, limit, rate)
+            info.update(gain=round(gain, 1), limited=round(gain - room, 1))
         if duration and cuts:
             info["duration"] = round(duration - sum(e - s for s, e in cuts))
     return info
@@ -138,6 +164,10 @@ def fix_file(ffmpeg: str, src: Path, dst: Path, video_id: str | None, duration: 
 def youtube_id(track: dict) -> str | None:
     source = str(track.get("source_id") or "")
     return source.split(":", 1)[1] if source.startswith("Youtube:") else None
+
+
+def is_levelled(track: dict) -> bool:
+    return (track.get("audiofix") or {}).get("v") == VERSION
 
 
 def needs_fixing(track: dict) -> bool:
@@ -253,6 +283,10 @@ class AudioFixer:
             except RuntimeError as e:  # unreadable file: note it and move on rather than retry forever
                 print(f"[audiofix] {track.get('title')}: {e}", flush=True)
                 self.library.set_audiofix(track["id"], {"v": VERSION, "error": True, "cuts": []}, rev)
+                return
+            except Exception as e:  # e.g. the file is busy: come back to it, and get on with the others
+                print(f"[audiofix] {track.get('title')}: {type(e).__name__}: {e}; trying again later", flush=True)
+                self._retry_after[track["id"]] = time.time() + 3600
                 return
             if info["cuts"] is None:
                 self._retry_after[track["id"]] = time.time() + 6 * 3600

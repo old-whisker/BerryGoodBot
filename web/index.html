@@ -93,9 +93,11 @@
     </div>
     <button id="trim-open" class="trim-open" type="button">✂ Trim intro/outro</button>
     <div id="trim" class="trim" hidden>
-      <p class="trim-hint">Play to where the music starts and tap <b>Start here</b>. Then where it should end, <b>End here</b>. Drag the bar above to jump.</p>
+      <p class="trim-hint">Play to where the music starts and tap <b>Start here</b>. Then where it should end, <b>End here</b>. Drag the bar above to jump. Nudging plays the new start or end so you can hear it.</p>
       <div class="trim-row"><button id="trim-start" type="button">Start here</button><span id="trim-start-t"></span><button id="trim-start-x" class="trim-x" type="button" aria-label="Clear start">✕</button></div>
+      <div class="trim-nudge" data-point="start" role="group" aria-label="Nudge the start"><button type="button" data-by="-1">−1 s</button><button type="button" data-by="-0.2">−0.2</button><button type="button" data-by="0.2">+0.2</button><button type="button" data-by="1">+1 s</button></div>
       <div class="trim-row"><button id="trim-end" type="button">End here</button><span id="trim-end-t"></span><button id="trim-end-x" class="trim-x" type="button" aria-label="Clear end">✕</button></div>
+      <div class="trim-nudge" data-point="end" role="group" aria-label="Nudge the end"><button type="button" data-by="-1">−1 s</button><button type="button" data-by="-0.2">−0.2</button><button type="button" data-by="0.2">+0.2</button><button type="button" data-by="1">+1 s</button></div>
       <div class="trim-actions">
         <button id="trim-cancel" type="button">Cancel</button>
         <button id="trim-save" class="primary" type="button">Save</button>

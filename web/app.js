@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-23';
+const APP_VERSION = '2026-12-24';
 
 /* ---------- helpers ---------- */
 
@@ -1182,7 +1182,7 @@ async function resolveSrc(id) {
     if (blob) return URL.createObjectURL(blob);
     await removeLocal(id); // iOS evicted it; fall back to the PC copy
   }
-  return state.online && state.server.has(id) ? `/api/tracks/${id}/audio` : null;
+  return state.online && state.server.has(id) ? `/api/tracks/${id}/audio?v=${state.server.get(id).audio_rev || 0}` : null;
 }
 
 const releaseSrc = (url) => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); };
@@ -1288,7 +1288,7 @@ function handoff(overlap) {
   afterTrackChange();
 }
 
-const canHandoff = () => prepared && state.repeat !== 'one'
+const canHandoff = () => prepared && !trimEdit && state.repeat !== 'one'
   && prepared.qi === nextIndex(1, true) && state.queue[prepared.qi] === prepared.id;
 
 async function playCurrent() {
@@ -1328,6 +1328,7 @@ function onEnded() {
   markHeard(state.current);
   recordProgress(state.current, audio, true);
   logPlay(`ended: ${trackById(state.current)?.title}`);
+  if (trimEdit) { renderPlayState(); return; } // stay on the song being trimmed
   if (canHandoff()) { handoff(false); return; }
   step(1, true);
 }
@@ -1506,6 +1507,7 @@ function openTrim() {
 }
 
 function closeTrim() {
+  cancelAnimationFrame(previewing);
   trimEdit = null;
   renderTrim();
 }
@@ -1516,13 +1518,64 @@ function renderTrim() {
   $('trim-open').hidden = !!t || !state.current || sectionOf(trackById(state.current)) !== 'music';
   if (!t) return;
   const full = fullLength(t);
-  $('trim-start-t').textContent = trimEdit.start ? `from ${fmtTime(trimEdit.start)}` : 'from the beginning';
-  $('trim-end-t').textContent = trimEdit.end != null ? `to ${fmtTime(trimEdit.end)}` : `to the end (${fmtTime(full)})`;
+  $('trim-start-t').textContent = trimEdit.start ? `from ${fmtTenths(trimEdit.start)}` : 'from the beginning';
+  $('trim-end-t').textContent = trimEdit.end != null ? `to ${fmtTenths(trimEdit.end)}` : `to the end (${fmtTime(full)})`;
+  for (const btn of document.querySelectorAll('.trim-nudge button')) {
+    btn.disabled = nudged(btn.parentElement.dataset.point, Number(btn.dataset.by)) === undefined;
+  }
   $('trim-start-x').hidden = !trimEdit.start;
   $('trim-end-x').hidden = trimEdit.end == null;
   const unchanged = trimEdit.start === (t.trim?.start || 0) && trimEdit.end === (t.trim?.end ?? null);
   $('trim-save').disabled = unchanged;
   $('trim-undo').hidden = !t.trim;
+}
+
+const tenths = (sec) => Math.round(sec * 10) / 10;
+const fmtTenths = (sec) => `${fmtTime(Math.floor(tenths(sec))) || '0:00'}.${Math.round(tenths(sec) * 10) % 10}`;
+
+// A trim point moved by some seconds: null for the song's own end, undefined if it can't go there.
+function nudged(point, by) {
+  const full = fullLength(trackById(trimEdit.id));
+  const end = trimEdit.end ?? full;
+  if (point === 'start') {
+    const to = Math.max(0, tenths(trimEdit.start + by));
+    return to === trimEdit.start || (by > 0 && to > end - 10) ? undefined : to;
+  }
+  const to = tenths(end + by);
+  if (by > 0) return trimEdit.end == null ? undefined : to >= full ? null : to;
+  return to < trimEdit.start + 10 ? undefined : to;
+}
+
+let previewing = 0; // frame watching for the end point while a nudged end plays
+function previewTrim(point) {
+  cancelAnimationFrame(previewing);
+  if (state.current !== trimEdit.id) return;
+  const offset = trimOffset(trackById(trimEdit.id));
+  const length = audio.duration || 0;
+  const at = (point === 'start' ? trimEdit.start : trimEdit.end ?? offset + length) - offset;
+  if (at < 0 || at > length + 0.5) { toast('That part is cut from this copy, so you’ll hear it after saving.'); return; }
+  audio.currentTime = point === 'start' ? at : Math.max(0, at - 3);
+  audio.play().catch(() => {});
+  if (point === 'start') return;
+  const watch = () => { // stop right at the new end
+    if (!trimEdit || state.current !== trimEdit.id || audio.currentTime < at - 4) return; // jumped elsewhere
+    if (audio.currentTime >= at) { audio.pause(); return; }
+    previewing = requestAnimationFrame(watch);
+  };
+  previewing = requestAnimationFrame(watch);
+}
+
+for (const group of document.querySelectorAll('.trim-nudge')) {
+  group.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-by]');
+    if (!btn || !trimEdit) return;
+    const { point } = group.dataset;
+    const to = nudged(point, Number(btn.dataset.by));
+    if (to === undefined) return;
+    trimEdit[point] = to;
+    renderTrim();
+    previewTrim(point);
+  });
 }
 
 // Where playback is, on the full song's clock.
@@ -1639,7 +1692,9 @@ function openTrackSheet(id) {
   sheetTrack = id;
   $('sheet-title').textContent = t.title;
   const where = state.local.has(id) ? 'Saved on this device' : 'On your PC only';
-  $('sheet-sub').textContent = [t.artist, where, t.size && fmtBytes(t.size)].filter(Boolean).join(' · ');
+  const volume = sectionOf(t) !== 'music' ? '' : isStale(id) ? 'Newer copy on its way from your PC'
+    : state.server.has(id) && t.levelled === false ? 'Volume not evened out yet' : '';
+  $('sheet-sub').textContent = [t.artist, where, t.size && fmtBytes(t.size), volume].filter(Boolean).join(' · ');
   $('sheet-save').hidden = state.local.has(id) || !state.online || !state.server.has(id);
   $('sheet-source').hidden = !t.source_url;
   $('sheet-add-pl').hidden = state.online && !state.server.has(id); // offline: shown, and says to connect
@@ -1716,7 +1771,9 @@ async function openSettings() {
   $('autosave').checked = state.autosave;
   $('ytdlp').textContent = state.ytdlp || '–';
   const fix = state.audiofix;
-  $('audiofix').textContent = !fix ? '–' : fix.done >= fix.total ? 'All songs ✓' : `${fix.done} of ${fix.total} songs`;
+  const behind = [...state.local.keys()].filter(isStale).length;
+  $('audiofix').textContent = (!fix ? '–' : fix.done >= fix.total ? 'All songs ✓' : `${fix.done} of ${fix.total} songs`)
+    + (behind ? ` · ${behind} still updating on this phone` : '');
   $('appver').textContent = APP_VERSION + (state.webVersion && state.webVersion !== APP_VERSION ? ` (PC has ${state.webVersion})` : '');
   renderPushRow();
   $('jsruntime').textContent = !state.online ? '–' : state.jsRuntime ? `${state.jsRuntime} ✓` : 'Missing!';
