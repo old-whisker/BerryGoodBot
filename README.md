@@ -12,7 +12,11 @@ iPhone (home-screen app)  ──Tailscale──▶  Windows PC
 - **The PC is only needed to add songs.** Everything already on the phone plays with the PC off.
 - **Links you add while the PC is off wait on the phone** and are sent automatically when the PC is reachable again.
 - **Nothing is exposed to the internet.** Tailscale makes the PC reachable only from your own signed-in devices.
-- **Audio is YouTube's native AAC stream (`.m4a`), saved without re-encoding.** Sources that aren't AAC are converted once at 192 kbps.
+- **Audio is YouTube's native AAC stream (`.m4a`).** Sources that aren't AAC are converted once at 192 kbps.
+- **Even volume:** your PC measures every song and turns it up or down to the same loudness (−16 LUFS), so you aren't reaching for the volume between songs. It's a plain volume change, not compression. A quiet song with sharp peaks is only raised as far as its peaks allow, so it may stay a little quieter. Songs that need it are re-encoded once at 256 kbps AAC (no audible loss). Songs already close to the target are left untouched.
+- **Talk cut from music videos:** for YouTube songs, sections that SponsorBlock users have marked as "non-music" (spoken intros, skits, "subscribe" plugs at the end) are cut out. This only works for videos someone has marked, which is common for popular music videos and rare for small channels.
+  - **Trim by hand:** for songs nobody has marked, open the full player and tap **✂ Trim intro/outro**, or use the song's **⋯** menu. Play to where the music starts and tap **Start here**, then where it should end and tap **End here**, then **Save**. The PC cuts it without re-encoding and keeps the full song, so you can redo the trim or tap **Restore the full song** later. Your phone's saved copy updates by itself.
+  - New songs are fixed as they download. Songs already in your library are worked through in the background while the PC is on (Settings → **Even volume & talk cut** shows progress). Songs saved on your phone are swapped for the fixed copy automatically. Podcasts are left alone.
 - **Supported sites:** YouTube and the [~1,800 sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), either single videos or whole playlists.
 
 ## Setup
@@ -83,10 +87,12 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
 - **Playlists:** the row of tabs under the search box switches between **All** and that side's playlists. Playlists belong to the side they were created on.
   - **+ New** creates a playlist.
   - A song's **⋯** menu → **Add to playlist…** adds or removes it (tap a playlist to toggle it). When viewing a playlist, the menu also offers **Remove from "…"**.
+  - **Playlist-only songs:** in the same list, untick **All music** (or **All podcasts**) to keep a song only in its playlists, e.g. study music you don't want in your everyday mix. A song has to be in at least one playlist first. If it later leaves its last playlist (or that playlist is deleted), it goes back to All automatically.
   - Tap the **selected** tab again to rename or delete the playlist. Deleting a playlist never deletes its songs.
   - Play and Shuffle play the playlist you're viewing.
   - Playlists are stored on your PC, so they sync to every device. Changing them needs the PC online; viewing and playing works offline.
 - **Play:** tap a song. In the full player, tap a long title to see all of it. It plays through the list, and shuffle and repeat are in the full player (tap the mini player). Lock-screen controls and artwork work.
+- **Even shuffle:** shuffle gives every song in a list a turn before any song comes round again, even when you close and reopen the app between trips. A song has had its turn once it has played for 30 seconds or you skip it. The songs you heard most recently go to the back of the next round. This is remembered on the phone.
 - **Song status icons:** ✅ saved on this device (plays offline) · ☁️ on your PC only (plays only while the PC is reachable) · ⬇️ saving now.
 - **⋯ menu:** save to this device, open the original video, or delete. Delete removes the song from the PC and this phone.
 - **Settings (gear):** auto-save new songs to this device (on by default), storage used, the yt-dlp version, and "save all songs now".

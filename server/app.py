@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from audiofix import AudioFixer
 from downloader import SECTIONS, Downloader, default_ffmpeg, js_runtime
 from fresh import Fresh
 from library import Library
@@ -26,7 +27,8 @@ COOKIES = Path(os.environ.get("BERRY_COOKIES", HERE / "cookies.txt"))
 WEB_DIR = HERE.parent / "web"
 
 library = Library(LIBRARY_DIR)
-downloader = Downloader(library, cookies=COOKIES, ffmpeg=default_ffmpeg())
+fixer = AudioFixer(library, default_ffmpeg())
+downloader = Downloader(library, cookies=COOKIES, ffmpeg=default_ffmpeg(), fixer=fixer)
 push = Push(LIBRARY_DIR)
 fresh = Fresh(library, downloader, push, LIBRARY_DIR, cookies=COOKIES)
 podcasts = Podcasts(library, downloader, push, LIBRARY_DIR)
@@ -64,6 +66,12 @@ class PlaylistRequest(BaseModel):
 class TrackUpdate(BaseModel):
     section: str | None = None
     keep: bool = False  # move a Fresh song into the library for good
+    in_all: bool | None = None  # False: show it only in its playlists, not in All music/podcasts
+
+
+class TrimRequest(BaseModel):
+    start: float = Field(0, ge=0)  # seconds into the full song
+    end: float | None = Field(None, gt=0)  # None: to the end
 
 
 class PodcastRequest(BaseModel):
@@ -106,13 +114,15 @@ def public(track: dict) -> dict:
         for k in ("id", "title", "artist", "duration", "source_url", "size", "added_at")
     } | {"has_cover": bool(track.get("cover_file")), "section": track.get("section", "music"),
          "fresh": bool(track.get("fresh")), "podcast_id": track.get("podcast_id"),
-         "published_at": track.get("published_at")}
+         "published_at": track.get("published_at"), "in_all": not track.get("hidden"),
+         "audio_rev": track.get("audio_rev", 0), "trim": track.get("trim"),
+         "original_duration": track.get("original_duration")}
 
 
 @app.get("/api/health")
 def health():
     return {"ok": True, "yt_dlp": yt_dlp.version.__version__, "cookies": COOKIES.exists(), "js_runtime": js_runtime(),
-            "web_version": web_version()}
+            "web_version": web_version(), "audiofix": fixer.status()}
 
 
 def web_version() -> str | None:
@@ -152,7 +162,26 @@ def update_track(track_id: str, req: TrackUpdate):
         track = library.set_section(track_id, _section(req.section))
     if req.keep:
         track = library.keep(track_id)
+    if req.in_all is not None:
+        track = library.set_in_all(track_id, req.in_all)
+        if not track:
+            raise HTTPException(400, "Add it to a playlist first, so it still has somewhere to live.")
     return public(track)
+
+
+@app.post("/api/tracks/{track_id}/trim")
+def trim_track(track_id: str, req: TrimRequest):
+    """Cut a song's intro and/or outro. start 0 and no end puts the full song back."""
+    library.get(track_id) or _404()
+    if req.end is not None and req.end <= req.start:
+        raise HTTPException(400, "The end has to come after the start.")
+    try:
+        track = fixer.trim(track_id, req.start, req.end)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError:
+        raise HTTPException(500, "Couldn't cut that song. Check the PC's log.")
+    return public(track or _404())
 
 
 @app.delete("/api/tracks/{track_id}")

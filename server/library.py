@@ -63,7 +63,8 @@ class Library:
 
     def add(self, track_id: str, audio: Path, cover: Path | None, meta: dict) -> dict:
         audio_name = f"{track_id}{audio.suffix}"
-        shutil.move(str(audio), self.root / audio_name)
+        with self._lock:  # so sweep_orphan_audio can't mistake it for a leftover
+            shutil.move(str(audio), self.root / audio_name)
         cover_name = None
         if cover and cover.exists():
             cover_name = f"{track_id}{cover.suffix}"
@@ -81,6 +82,9 @@ class Library:
             self._save()
         return track
 
+    def _claimed_audio(self) -> set[str]:
+        return {t[k] for t in self._tracks.values() for k in ("audio_file", "original_file") if t.get(k)}
+
     def delete(self, track_id: str) -> bool:
         with self._lock:
             track = self._tracks.pop(track_id, None)
@@ -93,9 +97,12 @@ class Library:
             self._save_playlists()
             if self._progress.pop(track_id, None):
                 self._write(self.progress_path, self._progress)
-        for name in (track["audio_file"], track.get("cover_file")):
+        for name in (track["audio_file"], track.get("original_file"), track.get("cover_file")):
             if name:
-                (self.root / name).unlink(missing_ok=True)
+                try:
+                    (self.root / name).unlink(missing_ok=True)
+                except OSError:
+                    pass  # open right now (Windows); sweep_orphan_audio removes it on the next start
         return True
 
     # ---- Fresh mix -----------------------------------------------------------
@@ -114,6 +121,133 @@ class Library:
             if track.pop("fresh", None):
                 self._save()
             return track
+
+    # ---- volume levelling and cuts (audiofix.py) ----------------------------
+
+    AUDIO_SUFFIXES = (".m4a", ".mp3", ".aac")
+
+    def set_audiofix(self, track_id: str, info: dict, expected_rev: int | None = None):
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if track and (expected_rev is None or track.get("audio_rev", 0) == expected_rev):
+                track["audiofix"] = info
+                self._save()
+
+    def _swap_audio(self, track: dict, new_audio: Path) -> str:
+        """Give the song a new audio file under a new name (call with the lock held), so a phone
+        mid-way through streaming the old one isn't disturbed and Windows won't refuse. Returns
+        the old file name."""
+        rev = track.get("audio_rev", 0) + 1
+        name = f"{track['id']}-{rev}{new_audio.suffix}"
+        shutil.move(str(new_audio), self.root / name)
+        old = track["audio_file"]
+        track.update(audio_file=name, audio_rev=rev, size=(self.root / name).stat().st_size)
+        return old
+
+    def _unlink(self, name: str | None):
+        if not name:
+            return
+        try:
+            (self.root / name).unlink(missing_ok=True)
+        except OSError:
+            pass  # still open (being streamed); sweep_orphan_audio removes it on the next start
+
+    def replace_audio(self, track_id: str, new_audio: Path, info: dict, duration: float | None,
+                      expected_rev: int | None = None) -> bool:
+        """Swap in a fixed copy of a song's audio, unless it changed (e.g. was trimmed) meanwhile."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track or (expected_rev is not None and track.get("audio_rev", 0) != expected_rev):
+                return False
+            old = self._swap_audio(track, new_audio)
+            track["audiofix"] = info
+            if duration:
+                track["duration"] = duration
+            self._save()
+        if old != track.get("original_file"):
+            self._unlink(old)
+        return True
+
+    # ---- trimming intros and outros by hand ----------------------------------
+
+    def _remeasure(self, track: dict):
+        """Have audiofix measure the song's loudness again (what's left may be louder or quieter)."""
+        track["audiofix"] = {**(track.get("audiofix") or {}), "v": 0}
+
+    def set_trim(self, track_id: str, trimmed: Path, start: float, end: float | None, duration: float) -> dict | None:
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if not track.get("original_file"):  # first trim: keep the full song
+                track["original_file"] = track["audio_file"]
+                track["original_duration"] = track.get("duration")
+            old = self._swap_audio(track, trimmed)
+            track.update(trim={"start": round(start, 2), "end": round(end, 2) if end is not None else None},
+                         duration=duration)
+            self._remeasure(track)
+            self._save()
+        if old != track["original_file"]:
+            self._unlink(old)
+        return track
+
+    def untrim(self, track_id: str) -> dict | None:
+        """Put the full song back."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if not track.get("original_file"):
+                return track
+            old = track["audio_file"]
+            track.update(audio_file=track.pop("original_file"), audio_rev=track.get("audio_rev", 0) + 1)
+            track["size"] = (self.root / track["audio_file"]).stat().st_size
+            track["duration"] = track.pop("original_duration", None) or track.get("duration")
+            track.pop("trim", None)
+            self._remeasure(track)
+            self._save()
+        self._unlink(old)
+        return track
+
+    def sweep_orphan_audio(self):
+        """Delete audio files no song points to any more (old copies that were busy when replaced)."""
+        with self._lock:  # held throughout, so a song being added right now isn't swept away
+            used = self._claimed_audio()
+            for f in self.root.iterdir():
+                if f.is_dir() and f.name.startswith(".fix-"):
+                    shutil.rmtree(f, ignore_errors=True)  # left over from an interrupted fix
+                elif f.is_file() and f.suffix.lower() in self.AUDIO_SUFFIXES and f.name not in used:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+
+    # ---- songs that live only in playlists --------------------------------
+
+    def set_in_all(self, track_id: str, in_all: bool) -> dict | None:
+        """Show or hide a song in All music/podcasts. A song can only be hidden while it's in a
+        playlist, so it always has somewhere to live. Returns None if that rule stops it."""
+        with self._lock:
+            track = self._tracks.get(track_id)
+            if not track:
+                return None
+            if in_all:
+                track.pop("hidden", None)
+            elif any(track_id in pl["track_ids"] for pl in self._playlists.values()):
+                track["hidden"] = True
+            else:
+                return None
+            self._save()
+            return track
+
+    def _unhide_orphans(self):
+        """A hidden song that's no longer in any playlist goes back to All."""
+        in_playlists = {tid for pl in self._playlists.values() for tid in pl["track_ids"]}
+        orphans = [t for t in self._tracks.values() if t.get("hidden") and t["id"] not in in_playlists]
+        for t in orphans:
+            del t["hidden"]
+        if orphans:
+            self._save()
 
     # ---- listening progress -----------------------------------------------
 
@@ -147,6 +281,7 @@ class Library:
                 if pl.get("section", "music") != section and track_id in pl["track_ids"]:
                     pl["track_ids"].remove(track_id)
             self._save_playlists()
+            self._unhide_orphans()
             return track
 
     @staticmethod
@@ -180,6 +315,7 @@ class Library:
             if not self._playlists.pop(playlist_id, None):
                 return False
             self._save_playlists()
+            self._unhide_orphans()
             return True
 
     def add_to_playlist(self, playlist_id: str, track_id: str) -> dict | None:
@@ -202,4 +338,5 @@ class Library:
             if track_id in pl["track_ids"]:
                 pl["track_ids"].remove(track_id)
                 self._save_playlists()
+                self._unhide_orphans()
             return self._public_playlist(pl)

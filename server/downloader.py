@@ -59,8 +59,9 @@ class DownloadError(Exception):
 
 
 class Downloader:
-    def __init__(self, library: Library, cookies: Path | None = None, ffmpeg: str | None = None):
+    def __init__(self, library: Library, cookies: Path | None = None, ffmpeg: str | None = None, fixer=None):
         self.library = library
+        self.fixer = fixer  # AudioFixer: evens out loudness and cuts talking from new songs
         self.cookies = cookies
         self.ffmpeg = ffmpeg
         self.jobs: dict[str, dict] = {}
@@ -291,6 +292,15 @@ class Downloader:
             }
             if self.jobs.get(job_id, {}).get("fresh"):
                 meta["fresh"] = True
+            if self.fixer and meta["section"] == "music":
+                self._update(job_id, status="processing")
+                try:
+                    video_id = info.get("id") if info.get("extractor_key") == "Youtube" else None
+                    audio, fix = self.fixer.fix_new(audio, tmp, video_id, meta["duration"])
+                    meta["duration"] = fix.pop("duration", None) or meta["duration"]
+                    meta["audiofix"] = fix
+                except Exception as e:  # the background worker will have another go
+                    print(f"[audiofix] {meta['title']}: {e}", flush=True)
             track = self.library.add(track_id, audio, covers[0] if covers else None, meta)
             return {"track_id": track["id"], "title": track["title"], "downloaded": True, "section": track["section"]}
         finally:

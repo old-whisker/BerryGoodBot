@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-07';
+const APP_VERSION = '2026-12-23';
 
 /* ---------- helpers ---------- */
 
@@ -126,6 +126,7 @@ const state = {
   saving: new Set(),
   jobs: [],
   baseQueue: [],
+  queueKey: null,      // the list the queue came from (for shuffle rounds)
   queue: [],
   qi: -1,
   current: null,
@@ -180,7 +181,8 @@ function visibleTracks() {
   const list = pl ? pl.track_ids.map(trackById).filter(Boolean)
     : state.view === 'fresh' && state.section === 'music' ? allTracks({ fresh: true })
     : state.view === 'shows' && state.section === 'podcasts' ? []
-    : showId ? allTracks().filter((t) => t.podcast_id === showId) : allTracks();
+    : showId ? allTracks().filter((t) => t.podcast_id === showId)
+    : allTracks().filter((t) => t.in_all !== false); // some songs live only in their playlists
   const shown = list.filter((t) => !removing.has(t.id));
   return q ? shown.filter((t) => `${t.title} ${t.artist}`.toLowerCase().includes(q)) : shown;
 }
@@ -232,6 +234,7 @@ async function checkHealth() {
     state.ytdlp = info.yt_dlp;
     state.jsRuntime = info.js_runtime;
     state.webVersion = info.web_version;
+    state.audiofix = info.audiofix;
     setOnline(true);
     return true;
   } catch {
@@ -243,10 +246,12 @@ async function refreshTracks() {
   const tracks = await (await api('/tracks')).json();
   for (const t of tracks) if (state.pendingKeeps.includes(t.id)) t.fresh = false; // PC not told yet
   state.server = new Map(tracks.map((t) => [t.id, t]));
+  const gone = Object.keys(heard).filter((id) => !state.server.has(id) && !state.local.has(id));
+  if (gone.length) { gone.forEach((id) => delete heard[id]); prefs.set('heard', heard); }
   for (const t of tracks) {
     const saved = state.local.get(t.id);
-    if (saved && (sectionOf(saved) !== sectionOf(t) || !!saved.fresh !== !!t.fresh)) {
-      const meta = { ...saved, section: t.section, fresh: t.fresh };
+    if (saved && (sectionOf(saved) !== sectionOf(t) || !!saved.fresh !== !!t.fresh || saved.in_all !== t.in_all)) {
+      const meta = { ...saved, section: t.section, fresh: t.fresh, in_all: t.in_all };
       state.local.set(t.id, meta);
       db.put('tracks', meta).catch(() => {});
     }
@@ -347,7 +352,7 @@ async function pollJobs() {
   }
   if (state.jobs.some((j) => j.status === 'done' && j.track_id && !state.server.has(j.track_id))) {
     await refreshTracks().catch(() => {});
-    if (state.autosave) saveMissing();
+    saveMissing();
   }
   renderJobs();
   if (state.jobs.some((j) => ['queued', 'downloading', 'processing'].includes(j.status))) {
@@ -462,9 +467,14 @@ async function loadLocal() {
   }
 }
 
-async function saveTrack(id) {
+// The PC evened out a song's volume (or cut talking from it) since this phone saved it.
+const isStale = (id) => state.local.has(id) && state.server.has(id)
+  && (state.local.get(id).audio_rev || 0) !== (state.server.get(id).audio_rev || 0);
+
+// replace: swap this phone's copy for the PC's newer one.
+async function saveTrack(id, replace = false) {
   const t = state.server.get(id);
-  if (!t || state.local.has(id) || state.saving.has(id)) return;
+  if (!t || (state.local.has(id) && !replace) || state.saving.has(id)) return;
   state.saving.add(id);
   renderTracks();
   try {
@@ -489,13 +499,15 @@ async function saveTrack(id) {
 }
 
 let savingAll = false;
-async function saveMissing() {
+// Updates saved songs the PC has since fixed, and (with all) saves every song not on the phone yet.
+async function saveMissing({ all = state.autosave } = {}) {
   if (savingAll) return;
   savingAll = true;
   try {
     for (const id of state.server.keys()) {
       if (!state.online) break;
-      await saveTrack(id);
+      if (isStale(id)) await saveTrack(id, true);
+      else if (all) await saveTrack(id);
     }
   } finally {
     savingAll = false;
@@ -853,30 +865,65 @@ $('pl-rename').addEventListener('click', async () => {
 $('pl-delete').addEventListener('click', async () => {
   const pl = currentPlaylist();
   closeSheets();
-  if (!confirm(`Delete the playlist “${pl.name}”? The songs stay in your library.`)) return;
-  if (await playlistCall(`/playlists/${pl.id}`, 'DELETE')) await refreshPlaylists().catch(() => {});
+  const onlyHere = pl.track_ids.filter((id) => trackById(id)?.in_all === false).length;
+  const note = onlyHere ? ` ${onlyHere} song${onlyHere === 1 ? '' : 's'} shown only in playlists will go back to All if this was their only one.` : '';
+  if (!confirm(`Delete the playlist “${pl.name}”? The songs stay in your library.${note}`)) return;
+  if (await playlistCall(`/playlists/${pl.id}`, 'DELETE')) {
+    await refreshPlaylists().catch(() => {});
+    await refreshTracks().catch(() => {});
+  }
 });
 
 // "Add to playlist" picker: tap a playlist to add or remove the song.
 function openPickSheet(trackId) {
   sheetTrack = trackId;
-  $('pick-title').textContent = `Add “${trackById(trackId)?.title}” to…`;
+  $('pick-title').textContent = `Where “${trackById(trackId)?.title}” appears`;
   renderPickList();
   openSheet($('pick-sheet'));
 }
 
 function renderPickList() {
-  const section = sectionOf(trackById(sheetTrack));
-  $('pick-list').innerHTML = state.playlists.filter((pl) => sectionOf(pl) === section).map((pl) => {
-    const on = pl.track_ids.includes(sheetTrack);
-    return `<button type="button" class="pick${on ? ' on' : ''}" data-pick="${pl.id}">
-      <span>${esc(pl.name)}</span><span class="check">${on ? ICONS.local : ''}</span></button>`;
-  }).join('') || '<p class="empty-note">No playlists yet.</p>';
+  const t = trackById(sheetTrack);
+  const section = sectionOf(t);
+  const row = (id, name, on, cls = '') => `<button type="button" class="pick${on ? ' on' : ''}${cls}" data-pick="${id}">
+      <span>${esc(name)}</span><span class="check">${on ? ICONS.local : ''}</span></button>`;
+  // Untick All to keep a song only in its playlists (e.g. study music out of your everyday mix).
+  const all = t?.fresh ? '' : row(ALL_ROW, `All ${SECTION_NAMES[section].toLowerCase()}`, t?.in_all !== false, ' all-row');
+  $('pick-list').innerHTML = all + (state.playlists.filter((pl) => sectionOf(pl) === section)
+    .map((pl) => row(pl.id, pl.name, pl.track_ids.includes(sheetTrack))).join('')
+    || '<p class="empty-note">No playlists yet.</p>');
+}
+const ALL_ROW = '__all';
+
+async function setInAll(id, inAll) {
+  const t = trackById(id);
+  if (!inAll && !state.playlists.some((pl) => pl.track_ids.includes(id))) {
+    toast('Add it to a playlist first, so it still has somewhere to live.');
+    return;
+  }
+  const updated = await playlistCall(`/tracks/${id}`, 'PATCH', { in_all: inAll });
+  if (!updated) return;
+  await refreshTracks().catch(() => {});
+  toast(inAll ? `“${t.title}” is back in All ${SECTION_NAMES[sectionOf(t)].toLowerCase()}.`
+    : `“${t.title}” now shows only in its playlists.`);
+}
+
+// After a song leaves a playlist: if it was playlist-only and now has no playlist, the PC put it back in All.
+async function afterLeavingPlaylist(id) {
+  const t = trackById(id);
+  if (t?.in_all !== false || state.playlists.some((pl) => pl.track_ids.includes(id))) return;
+  await refreshTracks().catch(() => {});
+  toast(`“${t.title}” is in no playlists now, so it’s back in All ${SECTION_NAMES[sectionOf(t)].toLowerCase()}.`);
 }
 
 $('pick-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-pick]');
   if (!btn) return;
+  if (btn.dataset.pick === ALL_ROW) {
+    await setInAll(sheetTrack, trackById(sheetTrack)?.in_all === false);
+    renderPickList();
+    return;
+  }
   const pl = state.playlists.find((p) => p.id === btn.dataset.pick);
   const on = pl.track_ids.includes(sheetTrack);
   const updated = on
@@ -885,6 +932,7 @@ $('pick-list').addEventListener('click', async (e) => {
   if (!updated) return;
   if (!on) markKept(sheetTrack); // the PC keeps a Fresh song once it's in a playlist
   setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  if (on) await afterLeavingPlaylist(sheetTrack);
   renderPickList();
 });
 
@@ -1054,20 +1102,61 @@ function recordWhilePlaying() {
 
 /* ---------- playback ---------- */
 
-function shuffled(ids, firstId) {
-  const rest = ids.filter((id) => id !== firstId);
-  for (let i = rest.length - 1; i > 0; i--) {
+/* Even shuffle: every song in a list gets a turn before any comes round again, even when the
+   app is closed and reopened between drives. Each list (All music, a playlist, ✨ Fresh...) has a
+   round. Shuffle plays the songs you haven't heard this round first, in random order, then the
+   rest, longest-ago first. Once a list has no unheard songs left, a new round starts. */
+const heard = prefs.get('heard', {});   // song id -> when it was last heard on this phone (ms)
+const rounds = prefs.get('rounds', {}); // list -> when its current round started (ms)
+const HEARD_AFTER_SECONDS = 30;         // a song counts as heard after this much, or if you skip it
+const listKey = () => `${state.section}:${state.view}`;
+
+function randomOrder(ids) {
+  const out = ids.slice();
+  for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [rest[i], rest[j]] = [rest[j], rest[i]];
+    [out[i], out[j]] = [out[j], out[i]];
   }
-  return firstId ? [firstId, ...rest] : rest;
+  return out;
+}
+
+const unheardIn = (key) => (id) => !heard[id] || heard[id] < (rounds[key] || 0);
+
+// Starts a new round for a list once every song in it that can play has had its turn.
+function maybeNewRound(key, ids) {
+  const unheard = unheardIn(key);
+  if (ids.some((id) => unheard(id) && isPlayable(id))) return;
+  rounds[key] = Date.now() + 1; // songs heard from now on count toward the new round
+  prefs.set('rounds', rounds);
+}
+
+function shuffled(ids, firstId, key = listKey()) {
+  maybeNewRound(key, ids);
+  const unheard = unheardIn(key);
+  const rest = ids.filter((id) => id !== firstId);
+  // The songs heard most recently go to the back, so a new round doesn't open with a song you just heard.
+  const recent = new Set(rest.filter((id) => heard[id]).sort((a, b) => heard[b] - heard[a]).slice(0, Math.floor(rest.length / 3)));
+  const backToBack = (a, b) => recent.has(a) - recent.has(b);
+  const fresh = randomOrder(rest.filter(unheard)).sort(backToBack);
+  const again = randomOrder(rest.filter((id) => !unheard(id))).sort(backToBack); // if the drive runs past this round
+  return [...(firstId ? [firstId] : []), ...fresh, ...again];
+}
+
+let heardMarked = null; // the song already counted as heard in this play
+function markHeard(id) {
+  if (!id || heardMarked === id) return;
+  heardMarked = id;
+  heard[id] = Date.now();
+  prefs.set('heard', heard);
+  if (state.shuffle) maybeNewRound(state.queueKey, state.baseQueue); // so a drive that runs past the round's end starts the next one
 }
 
 function playFromList(id) {
   state.baseQueue = visibleTracks().map((t) => t.id);
+  state.queueKey = listKey();
   state.queue = state.shuffle ? shuffled(state.baseQueue, id) : state.baseQueue.slice();
   state.qi = state.queue.indexOf(id);
-  playCurrent();
+  return playCurrent();
 }
 
 // Where the queue goes next from state.qi, or -1 at the end. Skips songs that can't play right now.
@@ -1142,6 +1231,7 @@ function watchPlay(el, label) {
 }
 
 function afterTrackChange() {
+  if (heardMarked !== state.current) heardMarked = null;
   audio.loop = state.repeat === 'one';
   updatePositionState(); // a preloaded song already knows its length; otherwise this clears the old one
   renderProgress();
@@ -1216,6 +1306,7 @@ function step(dir, auto = false) {
     audio.currentTime = 0;
     return;
   }
+  if (dir > 0 && !auto) markHeard(state.current); // skipped: it had its turn
   const i = nextIndex(dir, auto);
   if (i < 0) { renderPlayState(); return; }
   state.qi = i;
@@ -1225,6 +1316,7 @@ function step(dir, auto = false) {
 // Normal path: start the next song a moment before this one ends.
 function onTimeUpdate() {
   renderProgress();
+  if (audio.currentTime >= Math.min(HEARD_AFTER_SECONDS, (audio.duration || Infinity) - 1)) markHeard(state.current);
   if (Date.now() - lastPositionReport > 10000) updatePositionState(); // correct any drift
   recordWhilePlaying();
   const left = audio.duration - audio.currentTime;
@@ -1233,6 +1325,7 @@ function onTimeUpdate() {
 
 // Fallback if the early handoff was missed (timeupdate can be sparse in the background).
 function onEnded() {
+  markHeard(state.current);
   recordProgress(state.current, audio, true);
   logPlay(`ended: ${trackById(state.current)?.title}`);
   if (canHandoff()) { handoff(false); return; }
@@ -1276,6 +1369,8 @@ function renderNowPlaying() {
     $('player-titles').classList.remove('expanded');
   }
   $('player-fresh').hidden = !t.fresh;
+  if (trimEdit && trimEdit.id !== t.id) trimEdit = null; // moved on to another song
+  renderTrim();
   renderPlayState();
 }
 
@@ -1391,13 +1486,99 @@ $('mini-open').addEventListener('click', () => { $('player').hidden = false; });
 $('player-titles').addEventListener('click', () => $('player-titles').classList.toggle('expanded'));
 $('pf-keep').addEventListener('click', () => keepFresh(state.current));
 $('pf-drop').addEventListener('click', () => dropFresh(state.current));
-$('player-close').addEventListener('click', () => { $('player').hidden = true; });
+$('player-close').addEventListener('click', () => { $('player').hidden = true; closeTrim(); });
+
+/* ---------- trimming an intro or outro ---------- */
+// Times are on the full song's clock. The phone plays the trimmed copy, so "here" in it is
+// its own position plus how much was already cut from the start.
+let trimEdit = null; // { id, start, end } while the trim panel is open
+
+const trimOffset = (t) => t?.trim?.start || 0;
+const fullLength = (t) => t?.original_duration || t?.duration || 0;
+
+function openTrim() {
+  const t = trackById(state.current);
+  if (!t) return;
+  if (!state.online || !state.server.has(t.id)) { toast('Connect to your PC to trim songs.'); return; }
+  trimEdit = { id: t.id, start: t.trim?.start || 0, end: t.trim?.end ?? null };
+  $('player').hidden = false;
+  renderTrim();
+}
+
+function closeTrim() {
+  trimEdit = null;
+  renderTrim();
+}
+
+function renderTrim() {
+  const t = trimEdit && trackById(trimEdit.id);
+  $('trim').hidden = !t;
+  $('trim-open').hidden = !!t || !state.current || sectionOf(trackById(state.current)) !== 'music';
+  if (!t) return;
+  const full = fullLength(t);
+  $('trim-start-t').textContent = trimEdit.start ? `from ${fmtTime(trimEdit.start)}` : 'from the beginning';
+  $('trim-end-t').textContent = trimEdit.end != null ? `to ${fmtTime(trimEdit.end)}` : `to the end (${fmtTime(full)})`;
+  $('trim-start-x').hidden = !trimEdit.start;
+  $('trim-end-x').hidden = trimEdit.end == null;
+  const unchanged = trimEdit.start === (t.trim?.start || 0) && trimEdit.end === (t.trim?.end ?? null);
+  $('trim-save').disabled = unchanged;
+  $('trim-undo').hidden = !t.trim;
+}
+
+// Where playback is, on the full song's clock.
+const hereOnFullClock = () => Math.round((trimOffset(trackById(trimEdit.id)) + audio.currentTime) * 10) / 10;
+
+$('trim-open').addEventListener('click', openTrim);
+$('trim-cancel').addEventListener('click', closeTrim);
+$('trim-start').addEventListener('click', () => {
+  if (state.current !== trimEdit.id) return;
+  const here = hereOnFullClock();
+  if (trimEdit.end != null && here >= trimEdit.end - 10) { toast('The start has to be at least 10 seconds before the end.'); return; }
+  trimEdit.start = here;
+  renderTrim();
+});
+$('trim-end').addEventListener('click', () => {
+  if (state.current !== trimEdit.id) return;
+  const here = hereOnFullClock();
+  if (here <= trimEdit.start + 10) { toast('The end has to be at least 10 seconds after the start.'); return; }
+  trimEdit.end = here;
+  renderTrim();
+});
+$('trim-start-x').addEventListener('click', () => { trimEdit.start = 0; renderTrim(); });
+$('trim-end-x').addEventListener('click', () => { trimEdit.end = null; renderTrim(); });
+$('trim-save').addEventListener('click', () => saveTrim(trimEdit.start, trimEdit.end));
+$('trim-undo').addEventListener('click', () => {
+  if (confirm('Put back the full song, intro and outro included?')) saveTrim(0, null);
+});
+
+async function saveTrim(start, end) {
+  const id = trimEdit.id;
+  const before = trimOffset(trackById(id));
+  $('trim-save').disabled = true;
+  const updated = await playlistCall(`/tracks/${id}/trim`, 'POST', { start, end }); // shows any error
+  if (!updated) { renderTrim(); return; }
+  closeTrim();
+  toast(updated.trim ? 'Trimmed.' : 'Full song restored.');
+  await refreshTracks().catch(() => {});
+  if (state.local.has(id)) await saveTrack(id, true); // swap this phone's copy for the trimmed one
+  if (state.current !== id) return;
+  // Carry on from the same moment in the new copy (or its new start, if that moment was cut).
+  const at = Math.max(0, audio.currentTime + before - trimOffset(trackById(id)));
+  const wasPlaying = !audio.paused;
+  const url = await resolveSrc(id);
+  if (!url) return;
+  startTrack(id, url);
+  audio.addEventListener('loadedmetadata', () => {
+    audio.currentTime = Math.min(at, Math.max(0, audio.duration - 1));
+    if (!wasPlaying) audio.pause();
+  }, { once: true });
+}
 
 $('shuffle').addEventListener('click', () => {
   state.shuffle = !state.shuffle;
   prefs.set('shuffle', state.shuffle);
   if (state.queue.length) {
-    state.queue = state.shuffle ? shuffled(state.baseQueue, state.current) : state.baseQueue.slice();
+    state.queue = state.shuffle ? shuffled(state.baseQueue, state.current, state.queueKey) : state.baseQueue.slice();
     state.qi = Math.max(0, state.queue.indexOf(state.current));
   }
   renderModes();
@@ -1419,8 +1600,8 @@ function playAll(shuffle) {
   renderModes();
   const playable = visibleTracks().filter((t) => isPlayable(t.id));
   if (!playable.length) { toast('No songs available to play right now.'); return; }
-  const first = shuffle ? playable[Math.floor(Math.random() * playable.length)] : playable[0];
-  playFromList(first.id);
+  const first = shuffle ? shuffled(playable.map((t) => t.id))[0] : playable[0].id;
+  playFromList(first);
 }
 $('play-all').addEventListener('click', () => playAll(false));
 $('shuffle-all').addEventListener('click', () => playAll(true));
@@ -1467,6 +1648,7 @@ function openTrackSheet(id) {
   if (pl) $('sheet-remove-pl').textContent = `Remove from “${pl.name}”`;
   $('sheet-move').hidden = !state.server.has(id) || !!t.fresh;
   $('sheet-keep').hidden = !t.fresh;
+  $('sheet-trim').hidden = !state.server.has(id) || sectionOf(t) !== 'music';
   $('sheet-played').hidden = !isResumable(t);
   $('sheet-played').textContent = progress[id]?.played || progress[id]?.pos > 10 ? 'Mark as unplayed' : 'Mark as played';
   $('sheet-move').textContent = `Move to ${SECTION_NAMES[otherSection(sectionOf(t))]}`;
@@ -1495,6 +1677,15 @@ $('sheet-played').addEventListener('click', () => {
   persistProgress(true);
   renderTracks();
 });
+$('sheet-trim').addEventListener('click', async () => {
+  closeSheets();
+  const id = sheetTrack;
+  if (!state.online || !state.server.has(id)) { toast('Connect to your PC to trim songs.'); return; }
+  if (state.current !== id) await playFromList(id);
+  if (state.current !== id) return; // couldn't play it
+  $('player').hidden = false;
+  openTrim();
+});
 $('sheet-move').addEventListener('click', async () => {
   closeSheets();
   const id = sheetTrack;
@@ -1516,12 +1707,16 @@ $('sheet-remove-pl').addEventListener('click', async () => {
   closeSheets();
   const pl = currentPlaylist();
   const updated = pl && await playlistCall(`/playlists/${pl.id}/tracks/${sheetTrack}`, 'DELETE');
-  if (updated) setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  if (!updated) return;
+  setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
+  await afterLeavingPlaylist(sheetTrack);
 });
 
 async function openSettings() {
   $('autosave').checked = state.autosave;
   $('ytdlp').textContent = state.ytdlp || '–';
+  const fix = state.audiofix;
+  $('audiofix').textContent = !fix ? '–' : fix.done >= fix.total ? 'All songs ✓' : `${fix.done} of ${fix.total} songs`;
   $('appver').textContent = APP_VERSION + (state.webVersion && state.webVersion !== APP_VERSION ? ` (PC has ${state.webVersion})` : '');
   renderPushRow();
   $('jsruntime').textContent = !state.online ? '–' : state.jsRuntime ? `${state.jsRuntime} ✓` : 'Missing!';
@@ -1542,7 +1737,7 @@ $('autosave').addEventListener('change', (e) => {
 $('save-all').addEventListener('click', () => {
   closeSheets();
   if (!state.online) { toast('Your PC is offline.'); return; }
-  saveMissing();
+  saveMissing({ all: true });
 });
 $('open-log').addEventListener('click', () => {
   closeSheets();
@@ -1656,7 +1851,7 @@ async function sync() {
     // Re-send this device's notification subscription in case the PC's copy was lost.
     if (!sync.pushSent) { const sub = await currentPushSubscription().catch(() => null); if (sub) await sendSubscription(sub); sync.pushSent = true; }
     await pollJobs();
-    if (state.autosave) saveMissing();
+    saveMissing();
   } catch {
     /* went offline mid-sync; next tick retries */
   } finally {
