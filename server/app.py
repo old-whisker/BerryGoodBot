@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from audiofix import AudioFixer
+from audiofix import AudioFixer, is_levelled
 from downloader import SECTIONS, Downloader, default_ffmpeg, js_runtime
 from fresh import Fresh
 from library import Library
@@ -116,7 +116,7 @@ def public(track: dict) -> dict:
          "fresh": bool(track.get("fresh")), "podcast_id": track.get("podcast_id"),
          "published_at": track.get("published_at"), "in_all": not track.get("hidden"),
          "audio_rev": track.get("audio_rev", 0), "trim": track.get("trim"),
-         "original_duration": track.get("original_duration")}
+         "original_duration": track.get("original_duration"), "levelled": is_levelled(track)}
 
 
 @app.get("/api/health")

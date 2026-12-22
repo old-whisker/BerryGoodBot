@@ -176,6 +176,10 @@ main { padding: 4px 16px 0; }
 .trim-row button:first-child { flex: none; width: 110px; padding: 8px 0; border-radius: 99px; background: rgba(255,255,255,.1); font-weight: 600; font-size: 14px; }
 .trim-row span { flex: 1; color: var(--muted); font-size: 14px; }
 .trim-x { width: 32px; height: 32px; color: var(--muted); }
+.trim-nudge { display: flex; gap: 6px; margin-bottom: 14px; }
+.trim-nudge button { flex: 1; min-height: 36px; border-radius: 10px; background: rgba(255,255,255,.06); font-size: 13px; font-variant-numeric: tabular-nums; }
+.trim-nudge button:active { background: rgba(255,255,255,.16); }
+.trim-nudge button:disabled { opacity: .4; }
 .trim-actions { display: flex; gap: 10px; margin-top: 12px; }
 .trim-actions button { flex: 1; padding: 10px 0; border-radius: 99px; background: rgba(255,255,255,.1); font-weight: 600; }
 .trim-actions .primary { background: var(--accent); color: #fff; }
