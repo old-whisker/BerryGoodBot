@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-24';
+const APP_VERSION = '2026-12-25';
 
 /* ---------- helpers ---------- */
 
@@ -269,7 +269,24 @@ async function refreshFresh() {
     state.fresh = await (await api('/fresh')).json();
   } catch { /* PC offline */ }
   renderJobs();
+  renderLearned();
 }
+
+// What Fresh has to go on, under "Fetch a new mix now".
+function renderLearned() {
+  const { kept = 0, removed = 0 } = state.fresh || {};
+  $('fresh-learned').innerHTML = !state.fresh ? ''
+    : kept + removed ? `Learning from ${kept} kept and ${removed} removed. <button type="button" id="fresh-forget">Start over</button>`
+    : 'Tap Keep or ✕ on these songs and the next mixes will lean toward what you like.';
+}
+$('fresh-learned').addEventListener('click', async (e) => {
+  if (e.target.id !== 'fresh-forget') return;
+  if (!confirm('Forget what Fresh has learned about your taste? Your songs aren’t touched, and songs you removed still won’t come back.')) return;
+  try {
+    state.fresh = await (await api('/fresh/forget', { method: 'POST' })).json();
+    renderLearned();
+  } catch { toast('Couldn’t reach your PC.'); }
+});
 
 async function startFresh() {
   if (!state.online) { toast('Your PC needs to be on to fetch a Fresh mix.'); return; }
@@ -1767,7 +1784,86 @@ $('sheet-remove-pl').addEventListener('click', async () => {
   await afterLeavingPlaylist(sheetTrack);
 });
 
+/* ---------- library backup (made by the PC) ---------- */
+
+let backup = null; // the PC's last answer
+let backupTimer = null;
+
+const ago = (at) => {
+  const h = (Date.now() / 1000 - at) / 3600;
+  return h < 1 ? 'just now' : h < 24 ? `${Math.floor(h)} h ago` : h < 48 ? 'yesterday' : `${Math.floor(h / 24)} days ago`;
+};
+
+async function loadBackup(path = '/backup', opts) {
+  clearTimeout(backupTimer);
+  try {
+    backup = await (await api(path, opts, 20000)).json();
+  } catch (e) {
+    toast(e instanceof ApiError ? e.message : 'Couldn’t reach your PC.');
+  }
+  renderBackup();
+  if (backup?.running && !$('backup-sheet').hidden) backupTimer = setTimeout(loadBackup, 1500);
+}
+
+function renderBackup() {
+  const b = state.online ? backup : null;
+  $('open-backup').hidden = !b;
+  $('open-backup').textContent = b?.folder ? 'Change' : 'Set up';
+  $('backup-note').textContent = !b ? 'Connect to your PC to see this.'
+    : !b.folder ? 'Off. Your library is only on this one PC.'
+    : b.error ? `Problem: ${b.error}`
+    : b.running ? 'Backing up now…'
+    : b.last ? `Last backup ${ago(b.last.at)}` : 'Waiting for the first backup';
+  if (!b) return;
+  const [done, total] = b.progress || [];
+  $('backup-status').classList.toggle('warn', !!b.error && !b.running);
+  $('backup-status').textContent = !b.folder ? 'Choose where on your PC to keep a copy. It’s updated once a day while the PC is on.'
+    : b.running ? (total ? `Backing up: ${done} of ${total} files…` : 'Backing up…')
+    : b.error ? b.error
+    : b.last ? `Last backup ${ago(b.last.at)}: ${b.last.songs} songs, ${b.last.playlists} playlists${b.last.with_songs ? '' : ' (lists only)'}.`
+      + (b.same_disk ? ' This folder is on the same disk as your library, so it won’t help if that disk fails.' : '')
+    : 'The first backup is about to start.';
+  const custom = b.folder && !b.places.some((p) => p.path === b.folder) ? [{ name: 'Your folder', path: b.folder, kind: 'drive' }] : [];
+  $('backup-places').innerHTML = [...custom, ...b.places].map((p) => {
+    const on = p.path === b.folder;
+    return `<button type="button" class="pick${on ? ' on' : ''}" data-place="${esc(p.path)}" data-kind="${p.kind}">
+      <span>${esc(p.name)}<small>${esc(p.path)}</small></span><span class="check">${on ? ICONS.local : ''}</span></button>`;
+  }).join('');
+  $('backup-songs').checked = b.songs;
+  $('backup-songs').disabled = !b.folder;
+  $('backup-size').textContent = `${fmtBytes(b.songs_size)}. Without them, songs are downloaded again if you ever restore.`;
+  $('backup-now').hidden = $('backup-off').hidden = !b.folder;
+  $('backup-now').disabled = b.running;
+}
+
+const saveBackup = (folder, songs) => loadBackup('/backup', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder, songs }),
+});
+
+$('open-backup').addEventListener('click', () => {
+  closeSheets();
+  openSheet($('backup-sheet'));
+  loadBackup();
+});
+$('backup-places').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-place]');
+  if (!btn || btn.dataset.place === backup.folder) return;
+  // Free cloud plans are small, so start with just the lists there.
+  saveBackup(btn.dataset.place, btn.dataset.kind !== 'cloud');
+});
+$('backup-custom').addEventListener('click', () => {
+  const folder = prompt('Which folder on your PC? It has to exist already.', backup?.folder || 'E:\\Backups');
+  if (folder?.trim()) saveBackup(folder.trim(), backup.folder ? backup.songs : true);
+});
+$('backup-songs').addEventListener('change', (e) => saveBackup(backup.folder, e.target.checked));
+$('backup-now').addEventListener('click', () => loadBackup('/backup/run', { method: 'POST' }));
+$('backup-off').addEventListener('click', () => {
+  if (confirm('Stop backing up? The backups you already have stay where they are.')) saveBackup(null, backup.songs);
+});
+
 async function openSettings() {
+  renderBackup();
+  if (state.online) loadBackup();
   $('autosave').checked = state.autosave;
   $('ytdlp').textContent = state.ytdlp || '–';
   const fix = state.audiofix;

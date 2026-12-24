@@ -7,7 +7,9 @@ for each, and download ones you don't have yet. They stay in the Fresh tab until
 you don't keep are cleared when the next mix arrives.
 
 Songs you already have are skipped even when they're a different upload of it (lyric video, MV,
-audio upload...): see songmatch.py. Remixes and other versions still count as new.
+audio upload...): see songmatch.py. So are songs you've marked "Not for me".
+Remixes and other versions still count as new. Mixes lean toward what you keep and away from what
+you remove: see taste.py.
 """
 
 from __future__ import annotations
@@ -26,10 +28,14 @@ from downloader import Downloader, _YtdlpLog, friendly_error
 from library import Library
 from push import Push
 from songmatch import SongIndex
+from taste import Taste, artist_of
 
 NOTIFY_AT = os.environ.get("BERRY_FRESH_TIME", "17:30")  # 24-hour, the PC's local time
 MIX_SIZE = int(os.environ.get("BERRY_FRESH_SIZE", "30"))
 SEEDS = 6                        # library songs to branch out from each time
+EXPLORING = 2                    # ...of which this many are picked at random, whatever you've kept so far
+MAX_PER_ARTIST = 3               # in one mix, unless there's nothing else left
+ANSWERS_KEPT = 5000
 SONG_SECONDS = (60, 10 * 60)     # skip clips and hour-long uploads
 HISTORY_KEPT = 3000              # never suggest the same song twice (within this many)
 
@@ -56,6 +62,10 @@ class Fresh:
         self._state = {"offered": None, "decided": None, "history": []}
         if self.path.exists():
             self._state.update(json.loads(self.path.read_text(encoding="utf-8")))
+        # answers: every song you kept or removed. learn_from: ignore answers older than this ("Start over").
+        self._state.setdefault("learn_from", 0)
+        if "answers" not in self._state:
+            self._state["answers"] = self._already_kept()
         threading.Thread(target=self._scheduler, daemon=True).start()
 
     def _save(self):
@@ -65,11 +75,41 @@ class Fresh:
 
     # ---- what the app sees ----------------------------------------------------
 
-    def _seeds(self) -> list[str]:
-        """YouTube ids of kept music in the library."""
-        return [t["source_id"].split(":", 1)[1] for t in self.library.list()
+    def _seeds(self) -> list[dict]:
+        """Kept music in the library that came from YouTube."""
+        return [{"video": t["source_id"].split(":", 1)[1], "title": t.get("title") or "", "artist": t.get("artist") or ""}
+                for t in self.library.list()
                 if t.get("section", "music") == "music" and not t.get("fresh")
                 and str(t.get("source_id", "")).startswith("Youtube:")]
+
+    # ---- learning what you like -------------------------------------------------
+
+    def _already_kept(self) -> list[dict]:
+        """Songs kept from mixes made before Fresh started learning (what was removed isn't known)."""
+        offered = set(self._state["history"])
+        return [{"at": t["added_at"], "liked": True, "video": s["video"], "title": s["title"], "artist": s["artist"],
+                 "from": None}
+                for s in self._seeds() if s["video"] in offered
+                and (t := self.library.find_by_source(f"Youtube:{s['video']}"))]
+
+    def answer(self, track: dict, liked: bool):
+        """You kept a Fresh song, or marked it "Not for me"."""
+        video = str(track.get("source_id") or "").removeprefix("Youtube:")
+        with self._lock:
+            answers = [a for a in self._state["answers"] if a["video"] != video]
+            answers.append({"at": time.time(), "liked": liked, "video": video, "title": track.get("title") or "",
+                            "artist": track.get("artist") or "", "from": track.get("fresh_from")})
+            self._state["answers"] = answers[-ANSWERS_KEPT:]
+            self._save()
+
+    def forget(self):
+        """Start learning from scratch. Songs you removed still don't come back."""
+        with self._lock:
+            self._state["learn_from"] = time.time()
+            self._save()
+
+    def _learned(self) -> list[dict]:
+        return [a for a in self._state["answers"] if a["at"] >= self._state["learn_from"]]
 
     def pending(self) -> bool:
         """It's evening and today's mix hasn't been fetched or skipped yet."""
@@ -79,7 +119,9 @@ class Fresh:
     def status(self) -> dict:
         return {"pending": self.pending(), "running": self._running, "notify_at": NOTIFY_AT, "size": MIX_SIZE,
                 "count": len(self.library.fresh_tracks()), "can_build": bool(self._seeds()),
-                "devices": self.push.device_count}
+                "devices": self.push.device_count,
+                "kept": sum(a["liked"] for a in self._learned()),
+                "removed": sum(not a["liked"] for a in self._learned())}
 
     def skip(self):
         with self._lock:
@@ -132,9 +174,13 @@ class Fresh:
             songs = SongIndex()  # what you have, by song, to catch other uploads of it
             for t in tracks:
                 songs.add(t.get("title") or "", t.get("artist") or "")
-            seen = set(self._state["history"]) | {s for s in seeds}
+            for a in self._state["answers"]:
+                if not a["liked"]:  # "Not for me" goes for every upload of the song
+                    songs.add(a["title"], a["artist"])
+            taste = Taste(self._learned())
+            seen = set(self._state["history"]) | {s["video"] for s in seeds}
             pools = []
-            for seed in random.sample(seeds, min(SEEDS, len(seeds))):
+            for seed in taste.pick_seeds(seeds, SEEDS, EXPLORING):
                 try:
                     pool = []
                     for e in self._related(seed):
@@ -144,15 +190,14 @@ class Fresh:
                         if d is not None and not (SONG_SECONDS[0] <= d <= SONG_SECONDS[1]):
                             continue
                         seen.add(e["id"])
-                        pool.append(e)
-                    random.shuffle(pool)
-                    pools.append(pool)
+                        pool.append({**e, "from": seed})
+                    pools.append(taste.order(pool))
                 except Exception as e:  # one seed failing shouldn't sink the mix
                     print(f"[fresh] couldn't read the mix for {seed}: {friendly_error(e)}", flush=True)
                 time.sleep(random.uniform(2, 4))  # go easy on YouTube
 
             # Take songs from each seed's pool in turn so one artist doesn't dominate.
-            picks = []
+            picks, spare, by_artist = [], [], {}
             while len(picks) < MIX_SIZE and any(pools):
                 for pool in pools:
                     if not pool or len(picks) >= MIX_SIZE:
@@ -160,10 +205,19 @@ class Fresh:
                     e = pool.pop()
                     title, channel = e.get("title") or "", e.get("channel") or e.get("uploader") or ""
                     if songs.match(title, channel):
-                        print(f"[fresh] skipped {title!r}: you already have it, or it's already in this mix", flush=True)
+                        print(f"[fresh] skipped {title!r}: you already have it, removed it, or it's already in this mix", flush=True)
                         continue
+                    artist = artist_of(title, channel)
+                    if by_artist.get(artist, 0) >= MAX_PER_ARTIST:
+                        spare.append(e)
+                        continue
+                    by_artist[artist] = by_artist.get(artist, 0) + 1
                     picks.append(e)
                     songs.add(title, channel)  # and don't take a second upload of it in this mix
+            for e in spare[:MIX_SIZE - len(picks)]:
+                if not songs.match(e.get("title") or "", e.get("channel") or e.get("uploader") or ""):
+                    picks.append(e)
+                    songs.add(e.get("title") or "", e.get("channel") or e.get("uploader") or "")
             if not picks:
                 self.downloader.finish_task(task, error="Couldn't find new songs this time. Try again later.")
                 return
@@ -173,7 +227,7 @@ class Fresh:
                 self.library.delete(old["id"])
             for e in picks:
                 self.downloader.submit(f"https://www.youtube.com/watch?v={e['id']}", title=e.get("title"),
-                                       section="music", fresh=True)
+                                       section="music", fresh=True, fresh_from=e["from"])
             with self._lock:
                 self._state["history"] = (self._state["history"] + [e["id"] for e in picks])[-HISTORY_KEPT:]
                 self._save()

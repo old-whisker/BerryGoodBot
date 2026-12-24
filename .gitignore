@@ -3,3 +3,5 @@ server/.venv/
 server/library/
 server/logs/
 server/cookies.txt
+server/library-restoring/
+server/library-before-restore*/

@@ -264,6 +264,10 @@ main { padding: 4px 16px 0; }
 .row .text-btn { flex: none; color: var(--accent); font-weight: 600; padding: 6px 2px; }
 .row .text-btn:disabled { color: var(--muted); }
 .fresh-actions { margin: 0 0 8px; }
+.fresh-learned { margin: 8px 2px 0; color: var(--muted); font-size: 13px; }
+.fresh-actions .fresh-learned button { display: inline; width: auto; padding: 4px; background: none; color: var(--accent); font-size: 13px; font-weight: 600; }
+.sheet > p.warn { color: var(--bad); }
+.pick small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .fresh-actions button {
   width: 100%; padding: 11px; border-radius: var(--radius); background: var(--surface);
   color: var(--accent); font-weight: 600;
