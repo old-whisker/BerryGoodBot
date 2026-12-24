@@ -65,6 +65,7 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
   - The songs go into your library like any others; put them into your own playlists if you want them grouped. Adding the same YouTube playlist again later only fetches songs you don't already have.
 - **Failed downloads:** when two or more fail, a **Retry all** row appears above them. Each failed song also has its own **Retry**, and retried songs don't create duplicates.
 - **✨ Fresh mix (new music every day):** each evening your PC offers about 30 new songs related to the music you already have. It picks a few of your songs and follows YouTube's auto-generated "Mix" for each, skipping anything you were offered before and any song you already have, including other uploads of it (lyric videos, MVs, audio-only uploads). Remixes, live and acoustic versions still count as new.
+  - **It learns:** every **Keep** and **✕** counts for or against that artist, and the song of yours that led to it. Later mixes lean toward what you keep, with at most 3 songs per artist (unless there's nothing else), and 2 of the 6 starting songs are always picked at random so you still get surprises. Songs you ignore don't count either way. A song you removed won't come back, even as another upload. The Fresh tab shows how much it has to go on, and **Start over** makes it forget.
   - **The prompt:** around **5:30 PM** (your PC's time), if the PC is on, your phone gets a notification. If the PC is off then, it comes when you switch it on that evening. No need to leave the PC on overnight. Tap the notification to start, or use the **Start / Not today** banner in the app. **Fetch a new mix now** in the Fresh tab works any time the PC is on.
   - **Where songs go:** new songs appear only in the **✨ Fresh** tab, not in All music. Each has **Keep** and **✕** buttons on its row, and in the full player while it plays. **✕** gives you a few seconds to Undo. Adding a song to a playlist also keeps it. Songs you don't keep are cleared, from the PC and your phones, when the next mix arrives.
   - **Notifications, one-time setup per phone:** open the app from the Home Screen, go to **Settings → Notifications on this device → Turn on**, and tap **Allow**. That button then becomes **Send test**. Needs iOS 16.4 or newer. If you tapped Don't Allow, turn it back on in iPhone **Settings → Notifications → BerryGoodTunes**.
@@ -115,19 +116,31 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
 | Songs on the phone | Inside the home-screen app's storage |
 | Server log | `server\logs\server.log` |
 
-Back up `server\library\` if you care about it. iOS can clear a web app's saved files when the phone is very low on space. If that happens, the songs download again from the PC.
+iOS can clear a web app's saved files when the phone is very low on space. If that happens, the songs download again from the PC.
+
+## Backup and restore
+
+**Set up:** in the app, **Settings → Library backup**. Pick a cloud folder or another drive that your PC has (or type any other folder), and it's updated once a day while the PC is on.
+
+- **What's in it:** a "BerryGoodTunes Backup" folder with a small dated snapshot of your song list, playlists, followed podcasts and what Fresh has learned (the last 30 are kept), plus the song files if **Include the songs themselves** is on.
+- **With or without the songs:** without them the backup is tiny, and a restore downloads every song again from its original link. Anything that's no longer online would be lost. Cloud folders start without them, because free plans are small.
+- **Only one kind of disaster is covered by a folder on the same disk:** accidental changes. The app says so if you pick one. Use another drive or a cloud folder to survive a dead disk.
+- **Deleted songs** stay in the backup until no kept snapshot lists them.
+- **If something looks wrong** (drive unplugged, not enough space, or the library suddenly has less than half its songs), Settings shows the problem. After two weeks without a backup, your phone gets a notification.
+- Not included: Fresh songs you haven't kept, and episodes of followed shows, which download again.
+
+**Restore:** double-click `windows\restore.cmd`, choose the backup folder, then pick a snapshot. On a new PC, run `setup.cmd` first. Your current library isn't deleted; it's kept next to the new one as `library-before-restore …`.
 
 ## Known limits
 
 - **Background playback:** iOS has historically been flaky with audio in home-screen web apps (playback stopping when you lock the phone or switch apps). Recent iOS versions are much better, but check this first on your phone.
-- **Playlists in the app:** a playlist link adds its songs to your library, but the app doesn't have its own playlists yet. Everything goes in one list.
 
 ## Project layout
 
 ```
-server/    FastAPI app: API + serves the web app (app.py, downloader.py, library.py)
+server/    FastAPI app: API + serves the web app (app.py, downloader.py, library.py), Fresh mix (fresh.py, taste.py), backup (backup.py)
 web/       The phone app: plain HTML/CSS/JS, service worker for offline use
-windows/   setup, start and install-autostart scripts (.cmd launchers for the .ps1 files)
+windows/   setup, start, restart, restore and install-autostart scripts (.cmd launchers for the .ps1 files)
 ```
 
 Run the server anywhere for development: `pip install -r server/requirements.txt`, then `cd server && uvicorn app:app --port 8765`, then open http://localhost:8765. Needs `ffmpeg` on PATH (or set `BERRY_FFMPEG` to its folder).

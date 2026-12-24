@@ -171,7 +171,7 @@ def is_levelled(track: dict) -> bool:
 
 
 def needs_fixing(track: dict) -> bool:
-    if track.get("section", "music") != "music":
+    if track.get("section", "music") != "music" or track.get("missing"):
         return False
     done = track.get("audiofix")
     return not done or done.get("v") != VERSION or (done.get("cuts") is None and bool(_ask_sponsorblock(track)))
@@ -211,7 +211,7 @@ class AudioFixer:
         threading.Thread(target=self._loop, daemon=True).start()
 
     def status(self) -> dict:
-        music = [t for t in self.library.list() if t.get("section", "music") == "music"]
+        music = [t for t in self.library.list() if t.get("section", "music") == "music" and not t.get("missing")]
         return {"done": sum(not needs_fixing(t) for t in music), "total": len(music)}
 
     def fix_new(self, src: Path, work_dir: Path, video_id: str | None, duration: float | None) -> tuple[Path, dict]:

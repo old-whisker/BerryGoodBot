@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import threading
@@ -104,6 +105,42 @@ class Library:
                 except OSError:
                     pass  # open right now (Windows); sweep_orphan_audio removes it on the next start
         return True
+
+    # ---- backup and restore (backup.py) --------------------------------------
+
+    def snapshot(self) -> dict:
+        """Everything worth backing up besides the files, as it is right now."""
+        with self._lock:
+            data = {"tracks": list(self._tracks.values()), "playlists": list(self._playlists.values()),
+                    "progress": self._progress,
+                    "episodes": [t["source_id"] for t in self._tracks.values() if t.get("podcast_id")]}
+            data = copy.deepcopy(data)
+        for name in ("podcasts", "fresh"):  # kept by their own modules, and replaced in one go
+            path = self.root / f"{name}.json"
+            if path.exists():
+                data[name] = json.loads(path.read_text(encoding="utf-8"))
+        return data
+
+    def missing_tracks(self) -> list[dict]:
+        """Songs restored from a backup without their audio, still to be downloaded again."""
+        with self._lock:
+            return [t for t in self._tracks.values() if t.get("missing")]
+
+    def fill_missing(self, track_id: str, audio: Path, cover: Path | None, meta: dict) -> dict | None:
+        """Give a restored song its audio back. It keeps its id, name and playlists. Returns the
+        trim it had, to be cut again."""
+        with self._lock:
+            track = self._tracks[track_id]
+            trim = track.pop("trim", None)
+            for key in ("missing", "original_file", "original_duration", "audiofix"):
+                track.pop(key, None)
+            self._swap_audio(track, audio)
+            if cover and cover.exists():
+                track["cover_file"] = f"{track_id}{cover.suffix}"
+                shutil.move(str(cover), self.root / track["cover_file"])
+            track.update({k: meta[k] for k in ("duration", "audiofix") if meta.get(k)})
+            self._save()
+        return trim
 
     # ---- Fresh mix -----------------------------------------------------------
 
