@@ -92,7 +92,7 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
   - Tap the **selected** tab again to rename or delete the playlist. Deleting a playlist never deletes its songs.
   - Play and Shuffle play the playlist you're viewing.
   - Playlists are stored on your PC, so they sync to every device. Changing them needs the PC online; viewing and playing works offline.
-- **Play:** tap a song. In the full player, tap a long title to see all of it. It plays through the list, and shuffle and repeat are in the full player (tap the mini player). Lock-screen controls and artwork work.
+- **Play:** tap a song. In the full player, tap a long title to see all of it. It plays through the list, and shuffle and repeat are in the full player (tap the mini player). The lock screen, Control Center, headphones and car show the artwork and have next/previous buttons. Previous restarts the song first if it's more than 3 seconds in.
 - **Even shuffle:** shuffle gives every song in a list a turn before any song comes round again, even when you close and reopen the app between trips. A song has had its turn once it has played for 30 seconds or you skip it. The songs you heard most recently go to the back of the next round. This is remembered on the phone.
 - **Song status icons:** ✅ saved on this device (plays offline) · ☁️ on your PC only (plays only while the PC is reachable) · ⬇️ saving now.
 - **⋯ menu:** save to this device, open the original video, or delete. Delete removes the song from the PC and this phone.
