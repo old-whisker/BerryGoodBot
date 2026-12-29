@@ -72,7 +72,7 @@ class Downloader:
     # ---- public API -------------------------------------------------------
 
     def submit(self, url: str, title: str | None = None, section: str | None = None, fresh: bool = False,
-               episode: dict | None = None) -> dict:
+               episode: dict | None = None, fresh_from: str | None = None) -> dict:
         job = {
             "id": uuid.uuid4().hex[:12],
             "url": url,
@@ -89,6 +89,7 @@ class Downloader:
             "attempt": 1,
             "section": section,  # music | podcasts; None means sort it automatically
             "fresh": fresh,  # part of a Fresh mix: lands in the Fresh tab until kept
+            "fresh_from": fresh_from,  # the library song (YouTube id) whose suggestions it came from
             "episode": episode,  # podcast episode details: fetched directly from its feed, not via yt-dlp
         }
         with self._lock:
@@ -109,6 +110,14 @@ class Downloader:
                 self._queue.put(job_id)
                 count += 1
         return count
+
+    def download_missing(self) -> int:
+        """After a restore: fetch the songs the backup didn't have as files. Whatever fails or is
+        cancelled is tried again the next time the server starts."""
+        missing = sorted(self.library.missing_tracks(), key=lambda t: t["added_at"], reverse=True)
+        for t in missing:
+            self.submit(t["source_url"], title=t["title"], section=t.get("section", "music"))
+        return len(missing)
 
     def cancel_queued(self) -> int:
         """Drop every job that hasn't started yet (e.g. the rest of a big playlist)."""
@@ -274,7 +283,7 @@ class Downloader:
                     return self._expand_playlist(job_id, raw)
                 if raw.get("id") and raw.get("extractor_key"):
                     existing = self.library.find_by_source(f"{raw['extractor_key']}:{raw['id']}")
-                    if existing:
+                    if existing and not existing.get("missing"):
                         return {"track_id": existing["id"], "title": existing["title"], "duplicate": True,
                                 "section": existing.get("section", "music")}
                 self._update(job_id, title=raw.get("title"), status="downloading")
@@ -292,6 +301,7 @@ class Downloader:
             }
             if self.jobs.get(job_id, {}).get("fresh"):
                 meta["fresh"] = True
+                meta["fresh_from"] = self.jobs.get(job_id, {}).get("fresh_from")
             if self.fixer and meta["section"] == "music":
                 self._update(job_id, status="processing")
                 try:
@@ -301,6 +311,16 @@ class Downloader:
                     meta["audiofix"] = fix
                 except Exception as e:  # the background worker will have another go
                     print(f"[audiofix] {meta['title']}: {e}", flush=True)
+            restored = self.library.find_by_source(meta["source_id"])
+            if restored and restored.get("missing"):
+                trim = self.library.fill_missing(restored["id"], audio, covers[0] if covers else None, meta)
+                if trim and self.fixer:
+                    try:
+                        self.fixer.trim(restored["id"], trim["start"], trim["end"])
+                    except Exception as e:
+                        print(f"[restore] couldn't trim {restored['title']} again: {e}", flush=True)
+                return {"track_id": restored["id"], "title": restored["title"], "downloaded": True,
+                        "section": restored.get("section", "music")}
             track = self.library.add(track_id, audio, covers[0] if covers else None, meta)
             return {"track_id": track["id"], "title": track["title"], "downloaded": True, "section": track["section"]}
         finally:

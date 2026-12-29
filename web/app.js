@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-24';
+const APP_VERSION = '2026-12-29';
 
 /* ---------- helpers ---------- */
 
@@ -269,7 +269,24 @@ async function refreshFresh() {
     state.fresh = await (await api('/fresh')).json();
   } catch { /* PC offline */ }
   renderJobs();
+  renderLearned();
 }
+
+// What Fresh has to go on, under "Fetch a new mix now".
+function renderLearned() {
+  const { kept = 0, removed = 0 } = state.fresh || {};
+  $('fresh-learned').innerHTML = !state.fresh ? ''
+    : kept + removed ? `Learning from ${kept} kept and ${removed} removed. <button type="button" id="fresh-forget">Start over</button>`
+    : 'Tap Keep or ✕ on these songs and the next mixes will lean toward what you like.';
+}
+$('fresh-learned').addEventListener('click', async (e) => {
+  if (e.target.id !== 'fresh-forget') return;
+  if (!confirm('Forget what Fresh has learned about your taste? Your songs aren’t touched, and songs you removed still won’t come back.')) return;
+  try {
+    state.fresh = await (await api('/fresh/forget', { method: 'POST' })).json();
+    renderLearned();
+  } catch { toast('Couldn’t reach your PC.'); }
+});
 
 async function startFresh() {
   if (!state.online) { toast('Your PC needs to be on to fetch a Fresh mix.'); return; }
@@ -731,8 +748,7 @@ function dropFresh(id) {
 async function finishDrop(id) {
   removing.delete(id);
   if (state.current === id) {
-    audio.pause();
-    audio.removeAttribute('src');
+    emptyPlayer(audio);
     state.current = null;
     renderNowPlaying();
   }
@@ -746,8 +762,7 @@ async function deleteTrack(id) {
   const t = trackById(id);
   if (!t || !confirm(`Delete “${t.title}” from your library?`)) return;
   if (state.current === id) {
-    audio.pause();
-    audio.removeAttribute('src');
+    emptyPlayer(audio);
     state.current = null;
     renderNowPlaying();
   }
@@ -1191,9 +1206,29 @@ const releaseSrc = (url) => { if (url?.startsWith('blob:')) URL.revokeObjectURL(
 let prepared = null; // { qi, id, url, el }
 let finishing = null; // the previous player, still playing its last half-second
 
+// Stop a player and empty it. Removing src alone leaves the song loaded and playable; load() drops it.
+function emptyPlayer(el) {
+  el.pause();
+  el.removeAttribute('src');
+  el.load();
+}
+
+// Only the current player may sound, plus the last one while it finishes its final half-second.
+// iOS remembers players it interrupted (switching apps, Bluetooth connecting or dropping) and can
+// start them again by itself when the app is reopened, which would put a second song on top.
+function stopStrays() {
+  for (const el of players) {
+    if (el === audio || el === finishing || el.paused || !el.getAttribute('src') || el.src === SILENT) continue;
+    logPlay(`stopped a second song${prepared?.el === el ? ` (${trackById(prepared.id)?.title})` : ''}`);
+    if (prepared?.el === el) discardPrepared(); // it may have moved on from its start: load it afresh
+    else emptyPlayer(el);
+    prepareNext();
+  }
+}
+
 function discardPrepared() {
   if (!prepared) return;
-  if (prepared.el !== audio) prepared.el.removeAttribute('src');
+  if (prepared.el !== audio) emptyPlayer(prepared.el);
   releaseSrc(prepared.url);
   prepared = null;
 }
@@ -1272,8 +1307,7 @@ function handoff(overlap) {
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    old.pause();
-    old.removeAttribute('src');
+    emptyPlayer(old);
     releaseSrc(oldUrl);
     if (finishing === old) finishing = null;
     prepareNext();
@@ -1291,11 +1325,14 @@ function handoff(overlap) {
 const canHandoff = () => prepared && !trimEdit && state.repeat !== 'one'
   && prepared.qi === nextIndex(1, true) && state.queue[prepared.qi] === prepared.id;
 
+let playRequest = 0;
 async function playCurrent() {
+  const request = ++playRequest;
   const id = state.queue[state.qi];
   if (!trackById(id)) return;
   if (prepared?.id === id && prepared.qi === state.qi) { handoff(false); return; }
   const url = await resolveSrc(id);
+  if (request !== playRequest) { releaseSrc(url); return; } // another song was picked meanwhile
   if (!url) { toast('That song isn’t available offline.'); return; }
   startTrack(id, url);
 }
@@ -1339,7 +1376,12 @@ function togglePlay() {
     if (first) playFromList(first.id);
     return;
   }
-  audio.paused ? audio.play() : audio.pause();
+  audio.paused ? audio.play() : pauseByUser();
+}
+
+function pauseByUser() {
+  resumeWhenVisible = false; // don't start again by itself when the app is next opened
+  audio.pause();
 }
 
 function renderPlayState() {
@@ -1429,10 +1471,16 @@ function updatePositionState() {
   } catch { /* ignore invalid states mid-load */ }
 }
 
-if ('mediaSession' in navigator) {
+// Buttons on the lock screen, in Control Center, on headphones and in the car. iOS ignores these if
+// they're set before anything is playing and shows its own 10-second jumps instead, so this runs each
+// time a song starts sounding. It also can't show both kinds: the jumps have to be off for next/previous.
+function setMediaButtons() {
+  if (!('mediaSession' in navigator)) return;
   const handlers = {
-    play: () => audio.play(),
-    pause: () => audio.pause(),
+    seekbackward: null,
+    seekforward: null,
+    play: () => { if (state.current) audio.play().catch(() => {}); },
+    pause: pauseByUser,
     previoustrack: () => step(-1),
     nexttrack: () => step(1),
     seekto: (d) => { audio.currentTime = d.seekTime; updatePositionState(); },
@@ -1446,8 +1494,9 @@ if ('mediaSession' in navigator) {
 // (except errors on a preloaded song, which just drop the preload).
 const onActive = (fn) => (e) => { if (e.target === audio && e.target.src !== SILENT) fn(e); };
 for (const el of players) {
+  for (const type of ['play', 'playing', 'timeupdate']) el.addEventListener(type, stopStrays);
   el.addEventListener('play', onActive(renderPlayState));
-  el.addEventListener('playing', onActive(updatePositionState));
+  el.addEventListener('playing', onActive(() => { resumeWhenVisible = false; setMediaButtons(); updatePositionState(); }));
   el.addEventListener('durationchange', onActive(updatePositionState));
   el.addEventListener('pause', onActive(() => { renderPlayState(); updatePositionState(); recordProgress(state.current, audio, true); }));
   el.addEventListener('timeupdate', onActive(onTimeUpdate));
@@ -1474,7 +1523,7 @@ document.addEventListener('click', () => {
     unlocked.add(el);
     if (el.getAttribute('src')) continue;
     el.src = SILENT;
-    el.play().then(() => { if (el.src === SILENT) { el.pause(); el.removeAttribute('src'); } }).catch(() => {});
+    el.play().then(() => { if (el.src === SILENT) emptyPlayer(el); }).catch(() => {});
   }
 }, { capture: true });
 
@@ -1767,7 +1816,86 @@ $('sheet-remove-pl').addEventListener('click', async () => {
   await afterLeavingPlaylist(sheetTrack);
 });
 
+/* ---------- library backup (made by the PC) ---------- */
+
+let backup = null; // the PC's last answer
+let backupTimer = null;
+
+const ago = (at) => {
+  const h = (Date.now() / 1000 - at) / 3600;
+  return h < 1 ? 'just now' : h < 24 ? `${Math.floor(h)} h ago` : h < 48 ? 'yesterday' : `${Math.floor(h / 24)} days ago`;
+};
+
+async function loadBackup(path = '/backup', opts) {
+  clearTimeout(backupTimer);
+  try {
+    backup = await (await api(path, opts, 20000)).json();
+  } catch (e) {
+    toast(e instanceof ApiError ? e.message : 'Couldn’t reach your PC.');
+  }
+  renderBackup();
+  if (backup?.running && !$('backup-sheet').hidden) backupTimer = setTimeout(loadBackup, 1500);
+}
+
+function renderBackup() {
+  const b = state.online ? backup : null;
+  $('open-backup').hidden = !b;
+  $('open-backup').textContent = b?.folder ? 'Change' : 'Set up';
+  $('backup-note').textContent = !b ? 'Connect to your PC to see this.'
+    : !b.folder ? 'Off. Your library is only on this one PC.'
+    : b.error ? `Problem: ${b.error}`
+    : b.running ? 'Backing up now…'
+    : b.last ? `Last backup ${ago(b.last.at)}` : 'Waiting for the first backup';
+  if (!b) return;
+  const [done, total] = b.progress || [];
+  $('backup-status').classList.toggle('warn', !!b.error && !b.running);
+  $('backup-status').textContent = !b.folder ? 'Choose where on your PC to keep a copy. It’s updated once a day while the PC is on.'
+    : b.running ? (total ? `Backing up: ${done} of ${total} files…` : 'Backing up…')
+    : b.error ? b.error
+    : b.last ? `Last backup ${ago(b.last.at)}: ${b.last.songs} songs, ${b.last.playlists} playlists${b.last.with_songs ? '' : ' (lists only)'}.`
+      + (b.same_disk ? ' This folder is on the same disk as your library, so it won’t help if that disk fails.' : '')
+    : 'The first backup is about to start.';
+  const custom = b.folder && !b.places.some((p) => p.path === b.folder) ? [{ name: 'Your folder', path: b.folder, kind: 'drive' }] : [];
+  $('backup-places').innerHTML = [...custom, ...b.places].map((p) => {
+    const on = p.path === b.folder;
+    return `<button type="button" class="pick${on ? ' on' : ''}" data-place="${esc(p.path)}" data-kind="${p.kind}">
+      <span>${esc(p.name)}<small>${esc(p.path)}</small></span><span class="check">${on ? ICONS.local : ''}</span></button>`;
+  }).join('');
+  $('backup-songs').checked = b.songs;
+  $('backup-songs').disabled = !b.folder;
+  $('backup-size').textContent = `${fmtBytes(b.songs_size)}. Without them, songs are downloaded again if you ever restore.`;
+  $('backup-now').hidden = $('backup-off').hidden = !b.folder;
+  $('backup-now').disabled = b.running;
+}
+
+const saveBackup = (folder, songs) => loadBackup('/backup', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder, songs }),
+});
+
+$('open-backup').addEventListener('click', () => {
+  closeSheets();
+  openSheet($('backup-sheet'));
+  loadBackup();
+});
+$('backup-places').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-place]');
+  if (!btn || btn.dataset.place === backup.folder) return;
+  // Free cloud plans are small, so start with just the lists there.
+  saveBackup(btn.dataset.place, btn.dataset.kind !== 'cloud');
+});
+$('backup-custom').addEventListener('click', () => {
+  const folder = prompt('Which folder on your PC? It has to exist already.', backup?.folder || 'E:\\Backups');
+  if (folder?.trim()) saveBackup(folder.trim(), backup.folder ? backup.songs : true);
+});
+$('backup-songs').addEventListener('change', (e) => saveBackup(backup.folder, e.target.checked));
+$('backup-now').addEventListener('click', () => loadBackup('/backup/run', { method: 'POST' }));
+$('backup-off').addEventListener('click', () => {
+  if (confirm('Stop backing up? The backups you already have stay where they are.')) saveBackup(null, backup.songs);
+});
+
 async function openSettings() {
+  renderBackup();
+  if (state.online) loadBackup();
   $('autosave').checked = state.autosave;
   $('ytdlp').textContent = state.ytdlp || '–';
   const fix = state.audiofix;
@@ -1884,10 +2012,24 @@ navigator.serviceWorker?.addEventListener('message', (e) => {
   if (e.data?.type === 'open-url') handleLaunchParams(new URL(e.data.url).searchParams);
 });
 
-// Drop the cached app files so the reload fetches the PC's current ones.
+// Fetch the PC's current files into this phone's copy, then reload. The old copy is only replaced once
+// all the new files have arrived: without a complete copy the app couldn't open while the PC is off.
 async function reloadApp() {
   recordProgress(state.current, audio, true);
-  try { await Promise.all((await caches.keys()).map((k) => caches.delete(k))); } catch { /* no cache API */ }
+  try {
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      const files = await Promise.all((await cache.keys()).map(async (req) => {
+        const res = await fetch(req.url, { cache: 'reload', signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`${req.url}: ${res.status}`);
+        return [req, res];
+      }));
+      for (const [req, res] of files) await cache.put(req, res);
+    }
+  } catch {
+    toast('Your PC isn’t answering yet. Try again in a minute.');
+    return;
+  }
   location.reload();
 }
 
@@ -1920,6 +2062,8 @@ async function sync() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { logPlay('app hidden'); recordProgress(state.current, audio, true); return; }
   logPlay(`app opened (player ${audio.paused ? 'paused' : 'playing'})`);
+  stopStrays();
+  for (const ms of [300, 1000, 3000]) setTimeout(stopStrays, ms); // iOS may take a moment to start one
   if (resumeWhenVisible && state.current && audio.paused) {
     resumeWhenVisible = false;
     logPlay('resuming after background block');

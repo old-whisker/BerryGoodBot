@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from audiofix import AudioFixer, is_levelled
+from backup import Backup, BackupError
 from downloader import SECTIONS, Downloader, default_ffmpeg, js_runtime
 from fresh import Fresh
 from library import Library
@@ -32,6 +33,8 @@ downloader = Downloader(library, cookies=COOKIES, ffmpeg=default_ffmpeg(), fixer
 push = Push(LIBRARY_DIR)
 fresh = Fresh(library, downloader, push, LIBRARY_DIR, cookies=COOKIES)
 podcasts = Podcasts(library, downloader, push, LIBRARY_DIR)
+backup = Backup(library, push, LIBRARY_DIR)
+downloader.download_missing()  # songs restored from a backup without their files
 
 AUDIO_TYPES = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".aac": "audio/aac"}
 IMAGE_TYPES = {".jpg": "image/jpeg", ".png": "image/png"}
@@ -72,6 +75,11 @@ class TrackUpdate(BaseModel):
 class TrimRequest(BaseModel):
     start: float = Field(0, ge=0)  # seconds into the full song
     end: float | None = Field(None, gt=0)  # None: to the end
+
+
+class BackupSettings(BaseModel):
+    folder: str | None = None  # None turns backups off
+    songs: bool = True  # include the song files, not just the lists
 
 
 class PodcastRequest(BaseModel):
@@ -136,7 +144,7 @@ def web_version() -> str | None:
 
 @app.get("/api/tracks")
 def list_tracks():
-    return [public(t) for t in library.list()]
+    return [public(t) for t in library.list() if not t.get("missing")]
 
 
 @app.get("/api/tracks/{track_id}/audio")
@@ -161,6 +169,8 @@ def update_track(track_id: str, req: TrackUpdate):
     if req.section:
         track = library.set_section(track_id, _section(req.section))
     if req.keep:
+        if track.get("fresh"):
+            fresh.answer(track, liked=True)
         track = library.keep(track_id)
     if req.in_all is not None:
         track = library.set_in_all(track_id, req.in_all)
@@ -187,6 +197,9 @@ def trim_track(track_id: str, req: TrimRequest):
 @app.delete("/api/tracks/{track_id}")
 def delete_track(track_id: str):
     # Idempotent so offline deletes can be replayed safely.
+    track = library.get(track_id)
+    if track and track.get("fresh"):
+        fresh.answer(track, liked=False)
     library.delete(track_id)
     return {"ok": True}
 
@@ -237,6 +250,32 @@ def fresh_start():
 def fresh_skip():
     fresh.skip()
     return {"ok": True}
+
+
+@app.post("/api/fresh/forget")
+def fresh_forget():
+    fresh.forget()
+    return fresh.status()
+
+
+@app.get("/api/backup")
+def backup_status():
+    return backup.status()
+
+
+@app.post("/api/backup")
+def backup_settings(req: BackupSettings):
+    try:
+        backup.configure(req.folder, req.songs)
+    except BackupError as e:
+        raise HTTPException(400, str(e))
+    return backup.status()
+
+
+@app.post("/api/backup/run")
+def backup_run():
+    backup.start(manual=True)
+    return backup.status()
 
 
 @app.get("/api/podcasts")
@@ -342,7 +381,12 @@ def delete_playlist(playlist_id: str):
 
 @app.post("/api/playlists/{playlist_id}/tracks")
 def add_to_playlist(playlist_id: str, req: PlaylistTrackRequest):
-    return library.add_to_playlist(playlist_id, req.track_id) or _404()
+    track = library.get(req.track_id)
+    was_fresh = bool(track and track.get("fresh"))
+    updated = library.add_to_playlist(playlist_id, req.track_id) or _404()
+    if was_fresh:  # adding it to a playlist keeps it
+        fresh.answer(track, liked=True)
+    return updated
 
 
 @app.delete("/api/playlists/{playlist_id}/tracks/{track_id}")
