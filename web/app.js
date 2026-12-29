@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-27';
+const APP_VERSION = '2026-12-29';
 
 /* ---------- helpers ---------- */
 
@@ -2012,10 +2012,24 @@ navigator.serviceWorker?.addEventListener('message', (e) => {
   if (e.data?.type === 'open-url') handleLaunchParams(new URL(e.data.url).searchParams);
 });
 
-// Drop the cached app files so the reload fetches the PC's current ones.
+// Fetch the PC's current files into this phone's copy, then reload. The old copy is only replaced once
+// all the new files have arrived: without a complete copy the app couldn't open while the PC is off.
 async function reloadApp() {
   recordProgress(state.current, audio, true);
-  try { await Promise.all((await caches.keys()).map((k) => caches.delete(k))); } catch { /* no cache API */ }
+  try {
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      const files = await Promise.all((await cache.keys()).map(async (req) => {
+        const res = await fetch(req.url, { cache: 'reload', signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`${req.url}: ${res.status}`);
+        return [req, res];
+      }));
+      for (const [req, res] of files) await cache.put(req, res);
+    }
+  } catch {
+    toast('Your PC isn’t answering yet. Try again in a minute.');
+    return;
+  }
   location.reload();
 }
 
