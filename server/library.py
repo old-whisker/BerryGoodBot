@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import threading
 import time
@@ -18,6 +19,7 @@ class Library:
         self.index_path = root / "tracks.json"
         self.playlists_path = root / "playlists.json"
         self.progress_path = root / "progress.json"
+        self.shuffle_path = root / "shuffle.json"
         self._lock = threading.RLock()
         self._tracks: dict[str, dict] = {}
         self._playlists: dict[str, dict] = {}
@@ -25,6 +27,11 @@ class Library:
         self._progress: dict[str, dict] = {}
         if self.progress_path.exists():
             self._progress = json.loads(self.progress_path.read_text(encoding="utf-8"))
+        # So shuffle stays even across devices. heard: track_id -> when it last played (ms);
+        # rounds: list -> when its current round started (ms).
+        self._shuffle: dict[str, dict] = {"heard": {}, "rounds": {}}
+        if self.shuffle_path.exists():
+            self._shuffle.update(json.loads(self.shuffle_path.read_text(encoding="utf-8")))
         if self.index_path.exists():
             for t in json.loads(self.index_path.read_text(encoding="utf-8")):
                 self._tracks[t["id"]] = t
@@ -115,7 +122,7 @@ class Library:
                     "progress": self._progress,
                     "episodes": [t["source_id"] for t in self._tracks.values() if t.get("podcast_id")]}
             data = copy.deepcopy(data)
-        for name in ("podcasts", "fresh"):  # kept by their own modules, and replaced in one go
+        for name in ("podcasts", "fresh", "shuffle"):  # kept by their own modules, and replaced in one go
             path = self.root / f"{name}.json"
             if path.exists():
                 data[name] = json.loads(path.read_text(encoding="utf-8"))
@@ -302,6 +309,21 @@ class Library:
             if changed:
                 self._write(self.progress_path, self._progress)
             return dict(self._progress)
+
+    def merge_shuffle(self, heard: dict[str, int], rounds: dict[str, int]) -> dict:
+        """Merge what a device has played (the latest time wins) and return what all of them have."""
+        with self._lock:
+            before = copy.deepcopy(self._shuffle)
+            for name, entries in (("heard", heard), ("rounds", rounds)):
+                for key, at in entries.items():
+                    self._shuffle[name][key] = max(at, self._shuffle[name].get(key, 0))
+            self._shuffle["heard"] = {k: v for k, v in self._shuffle["heard"].items() if k in self._tracks}
+            lists = {f"{pl.get('section', 'music')}:{pl['id']}" for pl in self._playlists.values()}
+            self._shuffle["rounds"] = {k: v for k, v in self._shuffle["rounds"].items()
+                                       if k in lists or not re.fullmatch(r"\w+:[0-9a-f]{12}", k)}  # deleted playlists
+            if self._shuffle != before:
+                self._write(self.shuffle_path, self._shuffle)
+            return copy.deepcopy(self._shuffle)
 
     # ---- playlists --------------------------------------------------------
 

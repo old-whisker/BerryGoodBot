@@ -2,7 +2,7 @@
 
 // Bump on every change to the web files. The PC reports the version it has on disk, and the app
 // offers a reload when this phone is running an older one.
-const APP_VERSION = '2026-12-29';
+const APP_VERSION = '2026-12-31';
 
 /* ---------- helpers ---------- */
 
@@ -45,6 +45,11 @@ function fmtBytes(n) {
 }
 
 const extractUrl = (text) => (String(text || '').match(/https?:\/\/[^\s<>"']+/) || [null])[0];
+
+const extractUrls = (text) => [...new Set(String(text || '').match(/https?:\/\/[^\s<>"']+/g) || [])];
+
+// A mouse and keyboard, i.e. a computer rather than a phone or tablet.
+const onDesktop = matchMedia('(hover: hover) and (pointer: fine)').matches;
 
 const prefs = {
   get(key, fallback) {
@@ -140,7 +145,7 @@ const state = {
   showEpisodes: {},                       // show id -> episode list from its feed
   shuffle: prefs.get('shuffle', false),
   repeat: prefs.get('repeat', 'off'), // off | all | one
-  autosave: prefs.get('autosave', true),
+  autosave: prefs.get('autosave', !onDesktop), // a computer at home can just stream from the PC
   // Links added while the PC was off: { url, section }. (Older versions stored bare URLs.)
   pendingAdds: prefs.get('pendingAdds', []).map((p) => (typeof p === 'string' ? { url: p, section: null } : p)),
   pendingDeletes: prefs.get('pendingDeletes', []),
@@ -324,17 +329,26 @@ function setPlaylists(list) {
 // Links added in the app go to the section being viewed.
 async function addUrl(raw, section = state.section) {
   const url = extractUrl(raw);
-  if (!url) { toast("That doesn't look like a link."); return; }
+  if (!url) { toast("That doesn't look like a link."); return false; }
   try {
     await api('/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, section }) });
     pollJobs();
   } catch (e) {
-    if (e instanceof ApiError) { toast(e.message); return; }
+    if (e instanceof ApiError) { toast(e.message); return false; }
     state.pendingAdds.push({ url, section });
     prefs.set('pendingAdds', state.pendingAdds);
     toast('PC is offline. The link will be sent when it’s back.');
   }
   renderJobs();
+  return true;
+}
+
+// Several links at once: pasted or dropped together.
+async function addUrls(urls) {
+  if (urls.length > 10 && !confirm(`Add ${urls.length} links?`)) return;
+  let ok = true;
+  for (const url of urls) ok = await addUrl(url) && ok;
+  if (ok && state.online) toast(urls.length === 1 ? 'Link added.' : `${urls.length} links added.`);
 }
 
 async function flushPending() {
@@ -1157,6 +1171,22 @@ function shuffled(ids, firstId, key = listKey()) {
   return [...(firstId ? [firstId] : []), ...fresh, ...again];
 }
 
+// Swap with the PC what each device has played, so songs heard on one count on the others too.
+async function syncShuffle() {
+  const since = prefs.get('shuffleSent', 0);
+  const now = Date.now();
+  const news = Object.fromEntries(Object.entries(heard).filter(([, at]) => at >= since));
+  const all = await (await api('/shuffle', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ heard: news, rounds }),
+  })).json();
+  prefs.set('shuffleSent', now);
+  for (const [mine, theirs] of [[heard, all.heard], [rounds, all.rounds]]) {
+    for (const [key, at] of Object.entries(theirs)) if (at > (mine[key] || 0)) mine[key] = at;
+  }
+  prefs.set('heard', heard);
+  prefs.set('rounds', rounds);
+}
+
 let heardMarked = null; // the song already counted as heard in this play
 function markHeard(id) {
   if (!id || heardMarked === id) return;
@@ -1400,6 +1430,7 @@ function renderModes() {
 function renderNowPlaying() {
   const t = state.current && trackById(state.current);
   $('mini').hidden = !t;
+  document.body.classList.toggle('has-song', !!t); // on a wide screen the player is always open
   if (!t) { $('player').hidden = true; return; }
   const cover = coverUrl(t);
   for (const img of [$('mini-cover'), $('player-cover')]) {
@@ -1728,11 +1759,7 @@ function openSheet(el) {
 
 function closeSheets() {
   $('sheet-backdrop').hidden = true;
-  $('track-sheet').hidden = true;
-  $('settings-sheet').hidden = true;
-  $('log-sheet').hidden = true;
-  $('playlist-sheet').hidden = true;
-  $('pick-sheet').hidden = true;
+  for (const el of document.querySelectorAll('.sheet')) el.hidden = true;
 }
 
 function openTrackSheet(id) {
@@ -1815,6 +1842,68 @@ $('sheet-remove-pl').addEventListener('click', async () => {
   setPlaylists(state.playlists.map((p) => (p.id === updated.id ? updated : p)));
   await afterLeavingPlaylist(sheetTrack);
 });
+
+/* ---------- on a computer: volume, shortcuts, paste and drop ---------- */
+
+function setVolume(percent) {
+  for (const el of players) el.volume = percent / 100;
+  $('volume').value = percent;
+  prefs.set('volume', percent);
+}
+if (onDesktop) setVolume(prefs.get('volume', 100));
+$('volume').addEventListener('input', (e) => setVolume(Number(e.target.value)));
+
+const isTyping = (el) => el?.matches?.('textarea, input:not([type=range]):not([type=checkbox])');
+const sheetOpen = () => !!document.querySelector('.sheet:not([hidden])');
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeSheets(); if (isTyping(e.target)) e.target.blur(); return; }
+  if (!onDesktop || isTyping(e.target) || sheetOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+  const arrow = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (e.key === ' ') {
+    if (document.activeElement?.matches('button:focus-visible')) return; // pressing the button you tabbed to
+    if (!e.repeat) togglePlay();
+  } else if (arrow && !state.current) return;
+  else if (arrow && e.shiftKey) step(arrow);
+  else if (arrow && !e.target.matches?.('input')) audio.currentTime = Math.max(0, Math.min((audio.duration || 0) - 1, audio.currentTime + 5 * arrow));
+  else if (e.key === '/') $('search').focus();
+  else return;
+  e.preventDefault();
+});
+
+document.addEventListener('paste', (e) => {
+  const inAddBox = e.target === $('add-url');
+  if (sheetOpen() || (isTyping(e.target) && !inAddBox)) return;
+  const urls = extractUrls(e.clipboardData?.getData('text'));
+  if (!urls.length || (inAddBox && urls.length < 2)) return; // one link in the box: wait for Add
+  e.preventDefault();
+  addUrls(urls);
+});
+
+// Drag a link, a video thumbnail or the address bar's icon from another window onto the app.
+let dragging = 0;
+const hasLink = (e) => ['text/uri-list', 'text/plain'].some((t) => e.dataTransfer?.types.includes(t));
+const endDrag = () => { dragging = 0; $('drop-hint').hidden = true; };
+document.addEventListener('dragstart', (e) => e.preventDefault()); // covers and such inside the app
+document.addEventListener('dragenter', (e) => { if (hasLink(e)) { dragging++; $('drop-hint').hidden = false; } });
+document.addEventListener('dragleave', (e) => { if (hasLink(e) && --dragging <= 0) endDrag(); });
+document.addEventListener('dragover', (e) => { if (hasLink(e)) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  endDrag();
+  if (!hasLink(e)) return;
+  e.preventDefault();
+  const urls = extractUrls(e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain'));
+  if (urls.length) addUrls(urls); else toast('That doesn’t look like a link.');
+});
+
+if (onDesktop) {
+  $('tracks').addEventListener('contextmenu', (e) => {
+    const li = e.target.closest('.track');
+    if (!li) return;
+    e.preventDefault();
+    openTrackSheet(li.dataset.id);
+  });
+}
 
 /* ---------- library backup (made by the PC) ---------- */
 
@@ -1964,7 +2053,7 @@ async function renderPushRow() {
   btn.hidden = false;
   btn.textContent = sub ? 'Send test' : Notification.permission === 'denied' ? 'Blocked' : 'Turn on';
   btn.disabled = !sub && Notification.permission === 'denied';
-  if (btn.disabled) $('push-note').textContent = 'Turned off for this app in iPhone Settings → Notifications.';
+  if (btn.disabled) $('push-note').textContent = (onDesktop ? 'Turned off in this browser’s settings for this site.' : 'Turned off for this app in iPhone Settings → Notifications.');
 }
 
 const to12h = (hhmm) => {
@@ -2045,6 +2134,7 @@ async function sync() {
     await refreshTracks();
     await refreshPlaylists();
     await pushProgress();
+    await syncShuffle();
     await refreshFresh();
     await refreshShows();
     // Re-send this device's notification subscription in case the PC's copy was lost.

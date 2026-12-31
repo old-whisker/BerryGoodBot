@@ -92,6 +92,7 @@
       <button id="next" class="icon-btn" type="button" aria-label="Next"></button>
       <button id="repeat" class="icon-btn toggle" type="button" aria-label="Repeat"></button>
     </div>
+    <label class="volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zm12.5 3a4 4 0 0 0-2-3.5v7a4 4 0 0 0 2-3.5z"/></svg><input id="volume" type="range" min="0" max="100" value="100" aria-label="Volume"></label>
     <button id="trim-open" class="trim-open" type="button">✂ Trim intro/outro</button>
     <div id="trim" class="trim" hidden>
       <p class="trim-hint">Play to where the music starts and tap <b>Start here</b>. Then where it should end, <b>End here</b>. Drag the bar above to jump. Nudging plays the new start or end so you can hear it.</p>
@@ -152,6 +153,7 @@
     <div class="row"><span>App version</span><span id="appver">–</span></div>
     <div class="row"><span>Downloader (yt-dlp)</span><span id="ytdlp">–</span></div>
     <div id="jsruntime-row" class="row"><span>YouTube helper (Deno)<small>If missing, many YouTube downloads fail with 403. Re-run setup.cmd.</small></span><span id="jsruntime">–</span></div>
+    <p class="desktop-only keys">Shortcuts: <kbd>Space</kbd> play or pause · <kbd>←</kbd> <kbd>→</kbd> jump 5 s · <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> previous or next · <kbd>/</kbd> search · <kbd>Ctrl</kbd>+<kbd>V</kbd> add copied links · right-click a song for its menu</p>
     <button id="save-all" type="button">Save all songs to this device now</button>
     <button id="open-log" type="button">Playback log</button>
     <button class="sheet-cancel" type="button">Done</button>
@@ -178,6 +180,8 @@
     <button id="log-clear" type="button">Clear log</button>
     <button class="sheet-cancel" type="button">Done</button>
   </section>
+
+  <div id="drop-hint" class="drop-hint" hidden>Drop to add it to your library</div>
 
   <div id="toast" class="toast" role="status" hidden></div>
   <audio id="audio" preload="auto" playsinline></audio>

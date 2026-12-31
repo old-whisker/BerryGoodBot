@@ -57,6 +57,18 @@ iOS doesn't let home-screen web apps appear in the Share sheet, so an iOS Shortc
 
 Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open BerryGoodTunes a minute later and the song will be there and saved to the phone. The Shortcut needs the PC on. If it's off, paste the link into the app instead, and the app will hold it until the PC is back.
 
+### 4. On a computer (optional)
+
+- **On the PC that runs the server:** open **http://localhost:8765** in Edge or Chrome.
+- **On another computer:** install Tailscale, sign in with the same account, and open your `https://….ts.net` address.
+- **Make it an app:** use the install icon at the right of the address bar (or the browser's menu → Apps → Install). It gets its own window, and you can pin it to the taskbar.
+
+It's the same library, playlists and Fresh mix as on your phone. On a wide window the playlists are on the left and the player stays open on the right.
+
+- **Adding songs:** copy a link and press **Ctrl+V** anywhere in the app, or drag a link or video thumbnail from another window onto it. Several links at once work too.
+- **Shortcuts:** Space (play or pause), ← → (jump 5 seconds), Shift+← → (previous or next), / (search). Right-click a song for its menu.
+- Songs stream from the PC instead of being saved a second time. Turn on **Settings → Save new songs to this device automatically** on a laptop you want to use away from home.
+
 ## Using it
 
 - **Add:** paste a link and tap **Add**. Progress shows at the top.
@@ -93,7 +105,7 @@ Now in YouTube (or any app), tap **Share → Add to BerryGoodTunes**. Open Berry
   - Play and Shuffle play the playlist you're viewing.
   - Playlists are stored on your PC, so they sync to every device. Changing them needs the PC online; viewing and playing works offline.
 - **Play:** tap a song. In the full player, tap a long title to see all of it. It plays through the list, and shuffle and repeat are in the full player (tap the mini player). The lock screen, Control Center, headphones and car show the artwork and have next/previous buttons. Previous restarts the song first if it's more than 3 seconds in.
-- **Even shuffle:** shuffle gives every song in a list a turn before any song comes round again, even when you close and reopen the app between trips. A song has had its turn once it has played for 30 seconds or you skip it. The songs you heard most recently go to the back of the next round. This is remembered on the phone.
+- **Even shuffle:** shuffle gives every song in a list a turn before any song comes round again, even when you close and reopen the app between trips. A song has had its turn once it has played for 30 seconds or you skip it. The songs you heard most recently go to the back of the next round. What you've heard is shared between your devices through the PC.
 - **Song status icons:** ✅ saved on this device (plays offline) · ☁️ on your PC only (plays only while the PC is reachable) · ⬇️ saving now.
 - **⋯ menu:** save to this device, open the original video, or delete. Delete removes the song from the PC and this phone.
 - **Settings (gear):** auto-save new songs to this device (on by default), storage used, the yt-dlp version, and "save all songs now".

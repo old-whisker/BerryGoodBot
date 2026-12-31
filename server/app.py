@@ -116,6 +116,11 @@ class ProgressSync(BaseModel):
     entries: dict[str, ProgressEntry] = {}
 
 
+class ShuffleSync(BaseModel):
+    heard: dict[str, int] = {}
+    rounds: dict[str, int] = {}
+
+
 def public(track: dict) -> dict:
     return {
         k: track.get(k)
@@ -232,6 +237,12 @@ def cancel_queued():
 def sync_progress(req: ProgressSync):
     """Devices send their listening positions and get back everyone's (newest wins)."""
     return library.merge_progress({k: v.model_dump() for k, v in req.entries.items()})
+
+
+@app.post("/api/shuffle")
+def sync_shuffle(req: ShuffleSync):
+    """Devices send what they've played and get back what all of them have, so shuffle stays even."""
+    return library.merge_shuffle(req.heard, req.rounds)
 
 
 @app.get("/api/fresh")
