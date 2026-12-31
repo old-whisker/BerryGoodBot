@@ -368,8 +368,9 @@ def restore(folder: str | Path, library_dir: Path, snapshot: Path | None = None)
         episodes |= had
     out = {"tracks": tracks, "playlists": data.get("playlists", []), "podcasts": shows,
            "progress": {k: v for k, v in data.get("progress", {}).items() if k in ids}}
-    if data.get("fresh"):
-        out["fresh"] = data["fresh"]
+    for name in ("fresh", "shuffle"):
+        if data.get(name):
+            out[name] = data[name]
     for name, value in out.items():
         Library._write(building / f"{name}.json", value)
 
